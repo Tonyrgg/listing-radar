@@ -85,7 +85,13 @@ export class TerritorySync {
   }
   async status() {
     const binding = await this.binding();
-    if (this.digestCache?.revision !== this.store.revision) { const state = this.store.read(); this.digestCache = { revision: this.store.revision, hash: territoryDigest(state), conflicts: Object.values(state.syncConflicts ?? {}).filter(c => !c.resolvedAt) }; }
+    if (this.digestCache?.revision !== this.store.revision) {
+      this.digestCache = this.store.readProjected(state => ({
+        revision: this.store.revision,
+        hash: territoryDigest(state),
+        conflicts: Object.values(state.syncConflicts ?? {}).filter(c => !c.resolvedAt)
+      }));
+    }
     return { configured: true, environment: this.config.environment ?? "locale", revision: binding.revision, syncedAt: binding.syncedAt, pending: this.digestCache.hash !== binding.localHash, conflicts: this.digestCache.conflicts };
   }
   async reconcile() {
@@ -154,6 +160,13 @@ export class TerritorySync {
       // Exactly what was acknowledged, never a newer local checkpoint not sent yet.
       if (nextRevision !== binding.revision || mergedHash !== binding.localHash) await this.remember(nextRevision, merged, mergedHash);
       this.cleanStoreRevision = !receivedChanges && capturedRevision === this.store.revision ? capturedRevision : null;
+      if (this.cleanStoreRevision !== null) {
+        this.digestCache = {
+          revision: this.cleanStoreRevision,
+          hash: mergedHash,
+          conflicts: Object.values(merged.syncConflicts ?? {}).filter(c => !c.resolvedAt)
+        };
+      }
       return { revision: nextRevision, changed: patch.length > 0 || receivedChanges || !revision };
     }
     throw new Error("Altra postazione in aggiornamento: riprovo automaticamente. Dati locali conservati.");

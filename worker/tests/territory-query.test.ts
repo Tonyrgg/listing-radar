@@ -33,6 +33,16 @@ async function setup() {
   return { directory, store, app, routes, failOnce: () => { breakApply = true; } };
 }
 describe("query combinate e zone di vie", () => {
+  it("sposta soltanto le informazioni aggiornate quando la mappa è già visibile", async () => {
+    const { app, store } = await setup();
+    const first = app.snapshotForRenderer();
+    expect(first.streets?.length).toBe(2);
+    expect(app.snapshotForRenderer(first.streetVersion).streets).toBeNull();
+    await store.change(state => { state.memories.a!.attention = true; });
+    const next = app.snapshotForRenderer(first.streetVersion);
+    expect(next.streetVersion).not.toBe(first.streetVersion);
+    expect(next.streets?.find(street => street.id === "a")?.attention).toBe(true);
+  });
   it("pagina proiezioni leggere, separa le vie e aggiorna la selezionabilità dopo l'accodamento", async () => {
     const { app, store } = await setup();
     const samples = Object.values(store.read().units).filter(unit => unit.streetIds.includes("a"));

@@ -48,9 +48,12 @@ export function unitKey(source: SourceProperty): string {
   if (![values[0], values[2], values[3]].every(x => x?.trim())) throw new Error("Identità catastale incompleta");
   return values.map(x => String(x).trim().toUpperCase()).join("|");
 }
-export function streetSummary(state: TerritoryState, street: Street, work = propertyWorkIndex(state), now = Date.now()) {
+export function streetSummary(state: TerritoryState, street: Street, work = propertyWorkIndex(state), now = Date.now(),
+  pendingKeys = new Set(Object.values(state.quarantine ?? {}).filter(q => !q.resolvedAt && q.unitKey).map(q => q.unitKey)),
+  quarantineByStreet?: ReadonlyMap<string, number>) {
   const streetIds = relatedStreetIds(state, street.id);
-  const pendingKeys = new Set(Object.values(state.quarantine ?? {}).filter(q => !q.resolvedAt && q.unitKey).map(q => q.unitKey));
+  const quarantineCount = quarantineByStreet ? streetIds.reduce((total, id) => total + (quarantineByStreet.get(id) ?? 0), 0)
+    : Object.values(state.quarantine ?? {}).filter(q => !q.resolvedAt && streetIds.includes(q.streetId)).length;
   const units = Object.values(state.units).filter(unit => unit.streetIds.some(id => streetIds.includes(id)) && !pendingKeys.has(unit.key));
   const runs = state.runs.filter(run => streetIds.includes(run.streetId));
   const lastScan = [...runs].reverse().find(run => run.operation === "scan");
@@ -63,12 +66,12 @@ export function streetSummary(state: TerritoryState, street: Street, work = prop
   let status: StreetStatus = "unseen";
   if (units.length) status = "acquired";
   if (lastScan) status = lastScan.state === "completed" ? "acquired" : "paused";
-  if (lastScan?.state === "completed" && !unresolved && !Object.values(state.quarantine ?? {}).some(q => !q.resolvedAt && streetIds.includes(q.streetId))) status = "completed";
+  if (lastScan?.state === "completed" && !unresolved && !quarantineCount) status = "completed";
   const attention = streetIds.some(id => state.memories[id]?.attention);
   if (review || attention) status = "review";
   if (lastRun?.operation !== "apply" && (lastRun?.state === "paused" || lastRun?.state === "failed")) status = "paused";
   if (lastRun?.state === "running") status = "running";
-  return { ...street, acquisitionState: lastScan?.state ?? null, quarantineCount: Object.values(state.quarantine ?? {}).filter(q => !q.resolvedAt && streetIds.includes(q.streetId)).length, status, label: STATUS_LABELS[status], count: units.length, review, unresolved, lastScanAt: completeScan?.endedAt ?? null, lastObservationAt, registeredAt: memory?.registeredAt ?? null, attention, progress: importProgress(state, streetIds, now, work) };
+  return { ...street, acquisitionState: lastScan?.state ?? null, quarantineCount, status, label: STATUS_LABELS[status], count: units.length, review, unresolved, lastScanAt: completeScan?.endedAt ?? null, lastObservationAt, registeredAt: memory?.registeredAt ?? null, attention, progress: importProgress(state, streetIds, now, work) };
 }
 export function relatedStreetIds(state: TerritoryState, id: string) { return [id, ...Object.entries(state.networkBindings ?? {}).filter(([, binding]) => binding.officialId === id).map(([networkId]) => networkId)]; }
 
@@ -76,6 +79,13 @@ export function relatedStreetIds(state: TerritoryState, id: string) { return [id
  * and cross-street import proofs, exactly as in the individual dossier. */
 export function streetSummaries(state: TerritoryState) {
   const members = new Map<string, Record<string, Unit>>();
+  const pendingKeys = new Set<string | undefined>();
+  const quarantineByStreet = new Map<string, number>();
+  for (const issue of Object.values(state.quarantine ?? {})) {
+    if (issue.resolvedAt) continue;
+    if (issue.unitKey) pendingKeys.add(issue.unitKey);
+    quarantineByStreet.set(issue.streetId, (quarantineByStreet.get(issue.streetId) ?? 0) + 1);
+  }
   for (const unit of Object.values(state.units)) for (const id of unit.streetIds) {
     const canonical = state.networkBindings?.[id]?.officialId ?? id;
     let group = members.get(canonical);
@@ -83,5 +93,5 @@ export function streetSummaries(state: TerritoryState) {
     group[unit.key] = unit;
   }
   const now = Date.now(), work = propertyWorkIndex(state, now);
-  return state.streets.filter(s => !s.linkedOfficialId&&!s.outsideUrbanArea).map(street => streetSummary({ ...state, units: members.get(street.id) ?? {} }, street, work, now));
+  return state.streets.filter(s => !s.linkedOfficialId&&!s.outsideUrbanArea).map(street => streetSummary({ ...state, units: members.get(street.id) ?? {} }, street, work, now, pendingKeys, quarantineByStreet));
 }

@@ -41,11 +41,22 @@ export function createQueuePanel(context) {
   }
   async function refresh() {
     if (!active() || context.dirty()) return;
+    if (context.snapshot().activeRun?.operation === 'apply' && refreshProgress()) return;
     data = await api.queue(); if (!active() || context.dirty()) return;
     if (clearConfirmation && clearConfirmation.revision !== data.revision) { clearConfirmation = null; feedback('La coda è cambiata: conferma di nuovo lo svuotamento.', true); }
     const before = [...selected]; selected = new Set(before.filter(key => data.readyKeys.includes(key)));
     if (phase === 'review' && selected.size !== before.length) { phase = 'selection'; feedback('La coda è cambiata: controlla di nuovo la selezione.', true); }
     render();
+  }
+  function refreshProgress() {
+    const root = $('queue-live'), snapshot = context.snapshot(), run = snapshot.activeRun;
+    if (!root || !run || root.dataset.run !== run.id) return false;
+    const details = currentImportHtml(snapshot.currentItem, run, { escape, date })
+      + activityResult(run.activitySummary)
+      + `<p class="queue-success-count">${Object.keys(run.imports || {}).length} lavorazioni concluse e conservate</p>`;
+    if (root.liveMarkup !== details) { root.innerHTML = details; root.liveMarkup = details; }
+    context.progressContent($('queue-run'), run, snapshot.streets.find(s => s.id === run.streetId), 'queue-pause');
+    return true;
   }
   const unitFor = entry => entry.unit || {key:entry.key,source:{fullAddress:entry.recovery?.address||'Immobile non disponibile',category:'',cadastral:{},owners:[]},position:{floors:[],civic:null}};
   function rowMeta(unit){
@@ -81,7 +92,7 @@ export function createQueuePanel(context) {
     if (clearConfirmation && displayPhase === 'selection') {
       body = `<section class="queue-work queue-clear-confirmation" role="alert"><h3>Svuotare tutta la coda?</h3><p>Rimuovi tutti i ${clearConfirmation.count} immobili, anche quelli esclusi dalla ricerca o non pronti per la lavorazione.</p><p class="meta">Dati, correzioni, storico e verifiche delle scritture restano conservati. Puoi aggiungere di nuovo gli immobili dalle vie o dalle query.</p><div class="actions"><button id="queue-empty-cancel">Annulla</button><button id="queue-empty-confirm" class="danger" ${busy ? 'disabled' : ''}>Svuota tutta la coda</button></div></section>`;
     } else if (displayPhase === 'running') {
-      body = `<section class="queue-work"><div id="queue-run" class="run-inline"></div>${currentImportHtml(snapshot.currentItem, run, { escape, date })}${activityResult(run.activitySummary)}<p class="queue-success-count">${Object.keys(run.imports || {}).length} lavorazioni concluse e conservate</p></section>`;
+      body = `<section class="queue-work"><div id="queue-run" class="run-inline"></div><div id="queue-live" data-run="${escape(run.id)}"></div></section>`;
     } else if (displayPhase === 'result') {
       const successes = Object.keys(result.imports || {}).length, skipped = unresolved(result);
       body = `<section class="queue-work queue-result"><span class="empty-state-icon">${icon(successes ? 'check' : 'info')}</span><h3>${result.state === 'stopped' ? 'Lavoro interrotto' : 'Lavoro terminato'}</h3><p class="queue-result-count">${successes}<span> / ${result.total} lavorazioni completate</span></p>${skipped.length ? `<details class="queue-history" data-disclosure="queue-skipped"><summary>${skipped.length} ${skipped.length === 1 ? 'immobile accantonato' : 'immobili accantonati'}</summary><p class="meta">Rimossi dalla coda. Dati e checkpoint conservati negli esiti.</p><ul class="runs-list">${skipped.map(([key, issue]) => `<li class="run-item"><strong>${escape(issue.address || data.entries.find(e => e.key === key)?.unit?.source.fullAddress || key)}</strong><p class="queue-card-problem">${escape(issue.reason)}</p></li>`).join('')}</ul></details>` : ''}<p class="meta">${runHeadline(result)}</p>${activityResult(result.activitySummary)}${result.error ? `<p class="queue-card-problem">${escape(result.error)}</p>` : ''}<p class="meta">${data.entries.length ? `${data.entries.length} immobili restano nella coda. Puoi sceglierli, correggerli o rimuoverli.` : 'La coda è vuota.'}</p><button id="queue-return" class="primary">Torna alla coda</button></section>`;
@@ -149,7 +160,7 @@ export function createQueuePanel(context) {
     };});
     root.querySelectorAll('[data-queue-remove]').forEach(button => { button.onclick = context.safe(async () => { if (!guard()) return; await api.dequeue({ keys: [button.dataset.queueRemove] }); await context.refresh(); }); });
     wireUnitEditors(root, data.entries.filter(e => e.unit).map(e => e.unit), { ...context, afterSave: () => context.refresh(), cancel: form => { context.cancel(form); if (!context.dirty()) void refresh(); } });
-    if (run) context.progressContent($('queue-run'), run, snapshot.streets.find(s => s.id === run.streetId), 'queue-pause');
+    if (run) refreshProgress();
     context.notifyRunIssue(data.runs.at(-1)); labelIcons(root);
     if (state) context.restore(root, state);
   }
@@ -179,5 +190,5 @@ export function createQueuePanel(context) {
     const last = [...data.runs].reverse().find(r => r.settings); if (last) settings = { includeCoOwners: last.settings.includeCoOwners, importPolicy: last.settings.importPolicy, activityMode: last.settings.activityMode };
     render();
   }
-  return { open, refresh, get active() { return active(); } };
+  return { open, refresh, refreshProgress, get active() { return active(); } };
 }

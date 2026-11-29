@@ -37,8 +37,10 @@ export class TerritoryStore {
     await mkdir(directory, { recursive: true });
     const filename = path.join(directory, "territory-ledger.json");
     let state: TerritoryState;
+    let persisted: string | undefined;
     try {
-      state = JSON.parse(await readFile(filename, "utf8")) as TerritoryState;
+      persisted = await readFile(filename, "utf8");
+      state = JSON.parse(persisted) as TerritoryState;
       if (state.version !== 1 || !state.units || !state.checkpoints || !Array.isArray(state.runs)) throw new Error("Archivio Territorio non riconosciuto: conservato per il recupero");
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
@@ -55,23 +57,26 @@ export class TerritoryStore {
       try { history = JSON.parse(await readFile(path.join(directory, "history-snapshot.json"), "utf8")); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
-    await store.change(next => {
-      if (history) hydrateHistoryProgress(next, history);
-      // Current catalogue adds records, never retires a street or loses its history.
-      const catalog = new Map(next.streets.map(s => [s.id, s]));
-      for (const street of streets) catalog.set(street.id, street);
-      next.streets = [...catalog.values()];
-      const registeredAt = new Date().toISOString();
-      for (const street of next.streets) { next.memories[street.id] ??= { note: "", attention: false, updatedAt: registeredAt, registeredAt }; next.memories[street.id]!.registeredAt ??= registeredAt; }
-      applyNetworkBindings(next);
-      applyUrbanScope(next);
-      resolveRecognizedHistory(next);
-      hydrateUnitMemory(next);
-      hydrateCloudMemory(next);
-      hydrateQuarantine(next);
-      for (const run of next.runs) if (run.state === "running" && (!run.deviceId || run.deviceId === deviceId)) { run.state = "paused"; run.error = "Applicazione interrotta. Riprendi dal punto conservato."; }
-      hydrateImportQueue(next);
-    });
+    // The loaded state has no readers until open() succeeds.
+    const next = state;
+    if (history) hydrateHistoryProgress(next, history);
+    // Current catalogue adds records, never retires a street or loses its history.
+    const catalog = new Map(next.streets.map(s => [s.id, s]));
+    for (const street of streets) catalog.set(street.id, street);
+    next.streets = [...catalog.values()];
+    const registeredAt = new Date().toISOString();
+    for (const street of next.streets) { next.memories[street.id] ??= { note: "", attention: false, updatedAt: registeredAt, registeredAt }; next.memories[street.id]!.registeredAt ??= registeredAt; }
+    applyNetworkBindings(next);
+    applyUrbanScope(next);
+    resolveRecognizedHistory(next);
+    hydrateUnitMemory(next);
+    hydrateCloudMemory(next);
+    hydrateQuarantine(next);
+    for (const run of next.runs) if (run.state === "running" && (!run.deviceId || run.deviceId === deviceId)) { run.state = "paused"; run.error = "Applicazione interrotta. Riprendi dal punto conservato."; }
+    hydrateImportQueue(next);
+    const hydrated = JSON.stringify(next);
+    if (persisted !== hydrated) await store.persist(hydrated);
+    store.committed();
     return store;
   }
   read(): TerritoryState { return structuredClone(this.state); }
@@ -116,18 +121,21 @@ export class TerritoryStore {
       const next = structuredClone(this.state);
       const result = mutation(next);
       applyUrbanScope(next);
-      const temporary = `${this.filename}.${randomUUID()}.tmp`;
-      try {
-        await writeFile(temporary, JSON.stringify(next), { encoding: "utf8", mode: 0o600 });
-        await rename(temporary, this.filename);
-      } catch (error) {
-        throw new ImportV2Error("Memoria locale non salvata: nessuna ulteriore scrittura CRM finché il salvataggio non riesce.", "cloud_unavailable", { global: true, retryable: true, details: { localPersistence: true, code: (error as NodeJS.ErrnoException).code } });
-      }
+      await this.persist(JSON.stringify(next));
       this.state = next;
       this.committed();
       return result;
     });
     this.queue = operation.catch(() => undefined);
     return operation;
+  }
+  private async persist(serialized: string) {
+    const temporary = `${this.filename}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporary, serialized, { encoding: "utf8", mode: 0o600 });
+      await rename(temporary, this.filename);
+    } catch (error) {
+      throw new ImportV2Error("Memoria locale non salvata: nessuna ulteriore scrittura CRM finché il salvataggio non riesce.", "cloud_unavailable", { global: true, retryable: true, details: { localPersistence: true, code: (error as NodeJS.ErrnoException).code } });
+    }
   }
 }

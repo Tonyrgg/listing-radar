@@ -46,6 +46,11 @@ try {
  await page.locator('[data-queue-scope="ready"]').waitFor();
  await page.locator('[data-queue-scope="attention"]').click();
  assert.equal(await page.locator('#queue-content .unit-table-row').count(),0);
+ await page.locator('[data-queue-scope="ready"]').click();
+ await page.locator('#queue-continue').click();
+ await page.locator('#queue-import').click();
+ await page.locator('#queue-content[data-phase="running"] #queue-live').waitFor();
+ await page.locator('#queue-content[data-phase="result"] .queue-result-count').waitFor();
  assert.deepEqual(errors,[]);
- console.log(JSON.stringify({ok:true,streets:2,completed:2,queryDetail:true,queueScopes:true,errors}));
+ console.log(JSON.stringify({ok:true,streets:2,completed:2,queryDetail:true,queueScopes:true,queueRun:true,errors}));
 } finally {await app.close();}

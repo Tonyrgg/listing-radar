@@ -13,6 +13,9 @@ const order = (a: unknown, b: unknown) => compareText(stamp(a), stamp(b)) || com
 
 /** Stable record addresses shared with migration 0027; no owner data enters logs. */
 export function syncRecords(state: TerritoryState): Map<string, SyncRecord> {
+  return recordIndex(state, true);
+}
+function recordIndex(state: TerritoryState, copyValues: boolean): Map<string, SyncRecord> {
   const records: SyncRecord[] = [];
   for (const [collection, value] of Object.entries(state)) {
     if (lists.has(collection)) for (const row of value as { id: string }[]) records.push({ collection, key: row.id, value: row });
@@ -20,7 +23,7 @@ export function syncRecords(state: TerritoryState): Map<string, SyncRecord> {
     else if (collection === "cloudMemory") for (const kind of ["properties", "people"] as const) for (const [key, row] of Object.entries((value as NonNullable<TerritoryState["cloudMemory"]>)[kind])) records.push({ collection: `cloud:${kind}`, key, value: row });
     else records.push({ collection: "meta", key: collection, value });
   }
-  return new Map(records.map(r => [JSON.stringify([r.collection, r.key]), structuredClone(r)]));
+  return new Map(records.map(row => [JSON.stringify([row.collection, row.key]), copyValues ? structuredClone(row) : row]));
 }
 export function recordsState(records: Map<string, SyncRecord>): TerritoryState {
   const state: Record<string, unknown> = { version: 1, cloudMemory: { properties: {}, people: {} }, ...Object.fromEntries([...maps].map(key => [key, Object.create(null)])), ...Object.fromEntries([...lists].map(key => [key, []])) };
@@ -42,8 +45,12 @@ export function recordsState(records: Map<string, SyncRecord>): TerritoryState {
   return state as TerritoryState;
 }
 export function diffRecords(before: TerritoryState, after: TerritoryState): SyncRecord[] {
-  const base = syncRecords(before), next = syncRecords(after), result: SyncRecord[] = [];
-  for (const [id, row] of next) if (!equal(base.get(id)?.value, row.value)) result.push(row);
+  const base = recordIndex(before, false), next = recordIndex(after, false), result: SyncRecord[] = [];
+  for (const [id, row] of next) {
+    const prior = base.get(id)?.value;
+    if (prior === row.value || JSON.stringify(prior) === JSON.stringify(row.value)) continue;
+    if (!equal(prior, row.value)) result.push(structuredClone(row));
+  }
   for (const [id, row] of base) if (!next.has(id)) result.push({ ...row, value: null, deleted: true });
   return result;
 }

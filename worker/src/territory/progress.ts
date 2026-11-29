@@ -41,7 +41,17 @@ export function propertyWorkIndex(state: TerritoryState, now = Date.now()) {
       if (day && day <= today && day > (activity.get(key) ?? "")) activity.set(key, day);
     }
   }
-  return { activity, imports, activityRuns, applyByAcquisition };
+  const streetsById = new Map(state.streets.map(street => [street.id, street]));
+  let knownStreetNames: Set<string> | undefined;
+  const namesFor = (id: string) => {
+    const street = streetsById.get(id);
+    return street ? [street.name, street.sisterName, state.memories[id]?.sisterSearch?.resultName ?? ""] : [];
+  };
+  const isKnownStreet = (name: string) => {
+    knownStreetNames ??= new Set(state.streets.flatMap(street => namesFor(street.id).map(normalizeSisterStreet)));
+    return knownStreetNames.has(name);
+  };
+  return { activity, imports, activityRuns, applyByAcquisition, namesFor, isKnownStreet };
 }
 
 /** Last verified import per cadastral unit, across acquisitions, within the newest inventory. */
@@ -88,12 +98,21 @@ export function importAge(at: string | null, now = Date.now()) {
 export function importProgress(state: TerritoryState, streetIds: string[], now = Date.now(), work = propertyWorkIndex(state, now)) {
   const units = Object.values(state.units).filter(u => u.streetIds.some(id => streetIds.includes(id)));
   const observations = (runId: string) => units.flatMap(u => u.observations.filter(o => o.runId === runId && (!o.streetId || streetIds.includes(o.streetId))).map(o => ({ unit: u, observation: o })));
-  const names = new Set(state.streets.filter(s => streetIds.includes(s.id)).flatMap(s => [s.name, s.sisterName, state.memories[s.id]?.sisterSearch?.resultName ?? ""].filter(Boolean).map(normalizeSisterStreet)));
+  const names = new Set(streetIds.flatMap(id => work.namesFor(id)).filter(Boolean).map(normalizeSisterStreet));
   const scanInventory = (run: Run) => {
     const checkpoint = run.checkpoint as SisterStreetRunCheckpoint | undefined;
     const runNames = new Set([...names, ...checkpoint?.variants?.map(v => normalizeSisterStreet(v.text)) ?? []]);
     if (!checkpoint?.results?.some(result => result.inventoryProperties)) return { keys: [...new Set(run.itemKeys)], complete: run.state === "completed" };
     const keys = new Set<string>();
+    const identityKey = (sheet: string, parcel: string, sub: string | null | undefined) => JSON.stringify([sheet, parcel, sub === undefined ? false : sub]);
+    const unitsByIdentity = new Map<string, Set<string>>();
+    for (const unit of units) for (const observation of unit.observations) {
+      const { sheet, parcel, subaltern } = observation.source.cadastral;
+      const key = identityKey(sheet, parcel, subaltern);
+      const matches = unitsByIdentity.get(key) ?? new Set<string>();
+      matches.add(unit.key);
+      unitsByIdentity.set(key, matches);
+    }
     let complete = run.state === "completed";
     for (const result of checkpoint.results) {
       if (!result.inventoryProperties) { if (result.outcome !== "empty") complete = false; continue; }
@@ -105,13 +124,13 @@ export function importProgress(state: TerritoryState, streetIds: string[], now =
         if (!name) { complete = false; continue; }
         if (!runNames.has(name)) {
           // An unrecognised address cannot prove that this row belongs elsewhere.
-          if (!state.streets.some(s => [s.name, s.sisterName, state.memories[s.id]?.sisterSearch?.resultName ?? ""].some(value => normalizeSisterStreet(value) === name))) complete = false;
+          if (!work.isKnownStreet(name)) complete = false;
           continue;
         }
         if (property.municipality.toUpperCase() !== "BITONTO" || !property.sheet || !property.parcel) { complete = false; continue; }
-        const matches = units.filter(unit => unit.observations.some(o => o.source.cadastral.sheet === property.sheet && o.source.cadastral.parcel === property.parcel && o.source.cadastral.subaltern === property.subaltern));
-        if (matches.length > 1) { complete = false; continue; }
-        keys.add(matches[0]?.key ?? ["BITONTO", "", property.sheet, property.parcel, property.subaltern].map(value => value.trim().toUpperCase()).join("|"));
+        const matches = unitsByIdentity.get(identityKey(property.sheet, property.parcel, property.subaltern));
+        if (matches && matches.size > 1) { complete = false; continue; }
+        keys.add(matches?.values().next().value ?? ["BITONTO", "", property.sheet, property.parcel, property.subaltern].map(value => value.trim().toUpperCase()).join("|"));
       }
     }
     return { keys: [...keys], complete };
@@ -138,9 +157,10 @@ export function importProgress(state: TerritoryState, streetIds: string[], now =
     })
   ].filter(r => valid(r.at)).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
   const cohort = candidates[0];
+  const cohortKeys = new Set(cohort?.keys);
   const imported = new Map<string, string | null>();
   const add = (key: string, at: string | null | undefined) => {
-    if (!cohort?.keys.includes(key)) return;
+    if (!cohort || !cohortKeys.has(key)) return;
     const date = valid(at) && Date.parse(at) <= now && Date.parse(at) >= Date.parse(cohort.at) ? at : null;
     if (!imported.has(key) || (date && (!imported.get(key) || Date.parse(date) > Date.parse(imported.get(key)!)))) imported.set(key, date);
   };

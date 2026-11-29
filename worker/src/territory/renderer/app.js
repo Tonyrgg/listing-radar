@@ -308,6 +308,10 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
     preferCanvas: true,
     renderer: importGradientRenderer(L, { tolerance: 5 }),
   }).setView([41.11, 16.69], 15);
+  const mapElement = map.getContainer();
+  new ResizeObserver(() => {
+    if (mapElement.clientWidth && mapElement.clientHeight) map.invalidateSize({ pan: false });
+  }).observe(mapElement);
     L.geoJSON(urbanPerimeters,{style:{color:'#95aaa0',weight:1.5,dashArray:'5 5',fill:false},onEachFeature:(feature,layer)=>layer.bindTooltip(`${feature.properties.name} · centro abitato ISTAT 2021`)}).addTo(map);
   L.control.zoom({ position: "bottomright" }).addTo(map);
   const tiles = L.tileLayer(
@@ -470,17 +474,23 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
         const geometry=zoneShapes.length?clipStreetToAreas(street.geometry,zoneShapes):street.geometry;
         layer.clearLayers();if(geometry)layer.addData(geometry);
         layer.zoneGeometryKey=zoneKey;layer.zoneEmpty=!geometry;
+        layer.paintKey = undefined;
       }
       if(layer.zoneEmpty){layer.remove();continue;}
-      if(!map.hasLayer(layer))layer.addTo(map);
+      if(!map.hasLayer(layer)) { layer.addTo(map); layer.paintKey = undefined; }
       const stops = gradientStops(street.progress.activities, c);
-      layer.setStyle({
-        color: stops[0].color,
-        importGradient: stops,
-        ...(street.id === highlightedId ? hoverStroke : stroke),
-      });
-      // Neutral network traces must not obscure preserved acquisition/import data.
-      if (stops.some(stop => stop.color !== c.never)) layer.bringToFront();
+      const paintKey = JSON.stringify(stops);
+      if (layer.paintKey !== paintKey) {
+        layer.setStyle({
+          color: stops[0].color,
+          importGradient: stops,
+          ...(street.id === highlightedId ? hoverStroke : stroke),
+        });
+        // Neutral tracks stay below acquisition and work evidence.
+        if (stops.some(stop => stop.color !== c.never)) layer.bringToFront();
+        else layer.bringToBack();
+        layer.paintKey = paintKey;
+      }
       const label =
         map.getZoom() >= 16 && street.progress.activities.percent != null
           ? `${street.progress.activities.percent}%`
@@ -1148,20 +1158,22 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
   async function refreshOnce() {
     const currentRequest = ++request;
     const requestedStreet = selectedStreet;
-    const next = await api.snapshot();
+    const [next, memory] = await Promise.all([api.snapshot(snapshot?.streetVersion), api.syncStatus()]);
+    const mapChanged = Boolean(next.streets);
+    next.streets ??= snapshot?.streets ?? [];
     const dataChanged = !snapshot || next.revision !== snapshot.revision || next.presentationRevision !== snapshot.presentationRevision || next.minute !== snapshot.minute;
     const runChanged = next.activeRun?.id !== snapshot?.activeRun?.id;
-    const nextDetail = requestedStreet ? dataChanged || !detail || detail.street.id !== requestedStreet ? await api.detail(requestedStreet) : detail : null;
-    const memory = await api.syncStatus();
+    const streetOpen = requestedStreet && $("detail-dialog").open && $("inspector").classList.contains("street-inspector");
+    const nextDetail = streetOpen && (dataChanged || !detail || detail.street.id !== requestedStreet) ? await api.detail(requestedStreet) : detail;
     if (currentRequest !== request || requestedStreet !== selectedStreet) return;
     snapshot = next;
     detail = nextDetail;
     notifyRunIssue(detail?.runs.at(-1));
     $("archive-error").hidden = true;
-    if (detail)
-      for (const key of selected)
-        if (!detail.units.some((u) => u.key === key))
-          selected.delete(key);
+    if (streetOpen && nextDetail && dataChanged && selected.size) {
+      const available = new Set(nextDetail.units.map(unit => unit.key));
+      for (const key of selected) if (!available.has(key)) selected.delete(key);
+    }
     document.body.classList.toggle("integrated", Boolean(snapshot.integrated));
     $("open-browser").hidden =
       !snapshot.integrated || snapshot.origin !== "live";
@@ -1226,61 +1238,70 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
       snapshot.origin === "simulation"
         ? "Le vie sono reali. Immobili e gestionale sono simulati; il lavoro di prova resta conservato in questo laboratorio."
         : "Profilo di prova separato. Le scritture sono limitate alle identità catastali concordate; consulta il piano prima di applicare.";
-    if (!dataChanged && !runChanged && !next.error) return;
-    const present = new Set(
-      snapshot.streets.filter((s) => s.geometry).map((s) => s.id),
-    );
-    for (const [id, layer] of layers)
-      if (!present.has(id)) {
-        layer.remove();
-        layers.delete(id);
-      }
-    for (const street of snapshot.streets)
-      if (street.geometry) {
-        const geometryKey = JSON.stringify(street.geometry),
-          previous = layers.get(street.id);
-        if (previous) {
-          if (previous.geometryKey !== geometryKey) {
-            previous.clearLayers();
-            previous.addData(street.geometry);
-            previous.geometryKey = geometryKey;
-            previous.percentLabel = undefined;
-          }
-          continue;
-        }
-        const layer = L.geoJSON(street.geometry, {
-          style: {
-            color: colors().never,
-            ...stroke,
-            lineCap: "round",
-          },
-          bubblingMouseEvents: false,
-        });
-        layer.geometryKey = geometryKey;
-        layer.on("mouseover", () => {
-          highlight(street.id, true);
-        });
-        layer.on("mousemove", () => {
-          if (highlightedId !== street.id)
-            highlight(street.id, true);
-        });
-        layer.on("mouseout", () => {
-          highlight(street.id, false);
-        });
-        layer.on("click", (event) =>
-          showPreview(
-            snapshot.streets.find((s) => s.id === street.id),
-            map.latLngToContainerPoint(event.latlng),
-          ),
-        );
-        layers.set(street.id, layer);
-        layer.addTo(map);
-      }
-    streetSearch.refresh();
-    paint();
-    $("queue-count").textContent = snapshot.queueCount;
     renderProgress();
     modalProgress();
+    if (!dataChanged && !runChanged && !next.error) {
+      if (queuePanel.active) queuePanel.refreshProgress();
+      return;
+    }
+    if (mapChanged) {
+      const present = new Set(
+        snapshot.streets.filter((s) => s.geometry).map((s) => s.id),
+      );
+      for (const [id, layer] of layers)
+        if (!present.has(id)) {
+          layer.remove();
+          layers.delete(id);
+        }
+      for (const street of snapshot.streets)
+        if (street.geometry) {
+          const geometryKey = JSON.stringify(street.geometry),
+            previous = layers.get(street.id);
+          if (previous) {
+            if (previous.geometryKey !== geometryKey) {
+              previous.clearLayers();
+              previous.addData(street.geometry);
+              previous.geometryKey = geometryKey;
+              previous.percentLabel = undefined;
+              previous.zoneGeometryKey = zoneShapes.length ? undefined : geometryKey + "|" + zoneRevision;
+              previous.zoneEmpty = false;
+              previous.paintKey = undefined;
+            }
+            continue;
+          }
+          const layer = L.geoJSON(street.geometry, {
+            style: {
+              color: colors().never,
+              ...stroke,
+              lineCap: "round",
+            },
+            bubblingMouseEvents: false,
+          });
+          layer.geometryKey = geometryKey;
+          if (!zoneShapes.length) layer.zoneGeometryKey = geometryKey + "|" + zoneRevision;
+          layer.on("mouseover", () => {
+            highlight(street.id, true);
+          });
+          layer.on("mousemove", () => {
+            if (highlightedId !== street.id)
+              highlight(street.id, true);
+          });
+          layer.on("mouseout", () => {
+            highlight(street.id, false);
+          });
+          layer.on("click", (event) =>
+            showPreview(
+              snapshot.streets.find((s) => s.id === street.id),
+              map.latLngToContainerPoint(event.latlng),
+            ),
+          );
+          layers.set(street.id, layer);
+          layer.addTo(map);
+        }
+      streetSearch.refresh();
+      paint();
+    }
+    $("queue-count").textContent = snapshot.queueCount;
     if (!dirty && $("detail-dialog").open) {
       if (quarantineView) await showQuarantine();
       else if (networkView) showNetworkSetup();
@@ -1290,7 +1311,7 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
       else if (queryPanel.active) await queryPanel.refresh();
       else renderDetail();
     }
-    if (hoverId && hoverPoint && !$("hover").hidden) {
+    if (mapChanged && hoverId && hoverPoint && !$("hover").hidden) {
       const street = snapshot.streets.find((s) => s.id === hoverId);
       if (street) showPreview(street, hoverPoint, false);
       else hidePreview();
@@ -1298,7 +1319,6 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
     labelIcons(document);
     if (snapshot.error) feedback(snapshot.error, true, { deduplicate: true });
     else if (!memory.error) toast.reset();
-    map.invalidateSize();
   }
   $("refresh").onclick = safe(async () => {
     $("tools").open = false;

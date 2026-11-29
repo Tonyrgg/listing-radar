@@ -38,7 +38,7 @@ export class TerritoryApplication {
   private execution: Promise<void> | null = null;
   private fatalError: string | null = null;
   private presentationRevision = 0;
-  private mapCache: { key: string; snapshot: ReturnType<TerritoryApplication["buildSnapshot"]> } | null = null;
+  private mapCache: { key: string; streets: ReturnType<typeof streetSummaries> } | null = null;
   private queryCache: { key: string; matches: ReturnType<TerritoryApplication["indexQuery"]> } | null = null;
   constructor(readonly store: TerritoryStore, private readonly provider: TerritoryProvider, private readonly changed: () => void = () => {}, private readonly recoveryDelayMs = 5000, private readonly beforeNextItem?: () => Promise<void>) {}
   bulkExecution: Promise<void> | null = null;
@@ -60,7 +60,9 @@ export class TerritoryApplication {
   }
   refreshAuthorization() { this.presentationRevision++; this.changed(); }
   importQueue() {
-    const state = this.store.read();
+    return this.store.readProjected(state => this.buildQueue(state));
+  }
+  private buildQueue(state: Readonly<TerritoryState>) {
     const work = propertyWorkIndex(state);
     const entries = Object.values(state.importQueue ?? {}).map(entry => {
       const unit = state.units[entry.key], locked = queueLocked(state, entry.key);
@@ -134,12 +136,19 @@ export class TerritoryApplication {
   historyReview() { return this.store.read().history?.flatMap(job => job.issues.map(issue => ({ jobId: job.id, propertyId: issue.propertyId, address: issue.address, reason: issue.reason, canAssociate: Boolean(issue.source), cadastral: issue.source?.cadastral ?? null }))) ?? []; }
   async associate(propertyId: string, streetId: string) { if (this.active) throw new Error("Metti in pausa prima di associare lo storico"); await associateHistory(this.store, propertyId, streetId); this.changed(); }
   isPaused = () => Boolean(this.active?.pause);
+  private get streetVersion() { return `${this.store.revision}:${Math.floor(Date.now() / 60000)}`; }
+  private mapStreets(key: string) {
+    if (this.mapCache?.key !== key) this.mapCache = { key, streets: this.store.readProjected(streetSummaries) };
+    return this.mapCache.streets;
+  }
   snapshot() {
-    const key = `${this.store.revision}:${this.presentationRevision}:${Math.floor(Date.now() / 60000)}:${this.active?.runId ?? ""}:${this.active?.currentKey ?? ""}:${this.fatalError ?? ""}`;
-    if (this.mapCache?.key !== key) this.mapCache = { key, snapshot: this.store.readProjected(state => this.buildSnapshot(state)) };
-    const snapshot = structuredClone(this.mapCache.snapshot);
-    if (snapshot.currentItem && this.active) { snapshot.currentItem.stage = this.active.stage ?? "queued"; snapshot.currentItem.attempt = this.active.attempt ?? 1; }
-    return snapshot;
+    const streets = this.mapStreets(this.streetVersion);
+    return this.store.readProjected(state => ({ ...this.buildSnapshot(state), streets }));
+  }
+  snapshotForRenderer(previousStreetVersion?: string) {
+    const streetVersion = this.streetVersion;
+    const streets = streetVersion === previousStreetVersion ? null : this.mapStreets(streetVersion);
+    return this.store.readProjected(state => ({ ...this.buildSnapshot(state), streetVersion, streets }));
   }
   private buildSnapshot(state: Readonly<TerritoryState>) {
     const activeRun = this.active ? state.runs.find(r => r.id === this.active!.runId) : undefined;
@@ -149,7 +158,8 @@ export class TerritoryApplication {
     const matching = observations.filter(o => o.source.jobId === currentSource?.jobId);
     const acquiredAt = observations.find(o => o.source.sourcePropertyId === currentSource?.sourcePropertyId)?.at ?? (matching.length === 1 ? matching[0]!.at : null);
     const currentItem = currentKey && currentSource ? { key: currentKey, source: currentSource, position: unitPosition(currentSource), note: state.units[currentKey]?.note ?? "", acquiredAt, crmId: state.checkpoints[currentSource.sourcePropertyId]?.crmPropertyId ?? null, stage: this.active?.stage ?? "queued", attempt: this.active?.attempt ?? 1 } : null;
-    return { currentItem, revision: this.store.revision, presentationRevision: this.presentationRevision, minute: Math.floor(Date.now() / 60000), queueCount: Object.keys(state.importQueue ?? {}).length, queueKeys: Object.keys(state.importQueue ?? {}), quarantineCount: Object.values(state.quarantine ?? {}).filter(q => !q.resolvedAt).length, origin: this.provider.origin, error: this.fatalError, historyIssues: state.history?.reduce((n, job) => n + job.issues.length, 0) ?? 0, network: { official: state.streets.filter(s => s.catalogKind !== "network").length, paths: state.streets.filter(s => s.catalogKind === "network").length, linked: Object.keys(state.networkBindings ?? {}).length }, streets: streetSummaries(state), activeRun: activeRun ? {...publicRun(activeRun),activitySummary:runActivitySummary(state,activeRun),pendingActivitySaves:pendingRunActivities(state,activeRun)} : null };
+    const queueKeys = Object.keys(state.importQueue ?? {});
+    return { currentItem, revision: this.store.revision, presentationRevision: this.presentationRevision, minute: Math.floor(Date.now() / 60000), queueCount: queueKeys.length, queueKeys, quarantineCount: Object.values(state.quarantine ?? {}).filter(q => !q.resolvedAt).length, origin: this.provider.origin, error: this.fatalError, historyIssues: state.history?.reduce((n, job) => n + job.issues.length, 0) ?? 0, network: { official: state.streets.filter(s => s.catalogKind !== "network").length, paths: state.streets.filter(s => s.catalogKind === "network").length, linked: Object.keys(state.networkBindings ?? {}).length }, activeRun: activeRun ? {...publicRun(activeRun),activitySummary:runActivitySummary(state,activeRun),pendingActivitySaves:pendingRunActivities(state,activeRun)} : null };
   }
   detail(streetId: string) {
     return this.store.readProjected(state => this.buildStreetDetail(state, streetId));

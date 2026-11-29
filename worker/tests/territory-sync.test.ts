@@ -32,7 +32,7 @@ async function setup() {
 describe("Memoria Territorio separata, revisioni e recupero", () => {
   it("riusa l'impronta di stato senza ignorare modifiche, recuperi o commit falliti", async () => {
     const { store, sync } = await setup(); await sync.push();
-    const read = vi.spyOn(store, "read");
+    const read = vi.spyOn(store, "readProjected");
     expect((await sync.status()).pending).toBe(false);
     await sync.status(); expect(read).toHaveBeenCalledTimes(1);
     const revision = store.revision;

@@ -151,15 +151,15 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
       if (!operationLease?.held) throw new Error("Sessione condivisa non confermata: lavorazione fermata prima del prossimo immobile.");
       await operationLease.renew();
     } : undefined);
-    if (options.onlineCredentials && options.live) {
-      await syncLoop.flush();
-    } else try {
+    if (!(options.onlineCredentials && options.live)) try {
       const config = JSON.parse(await readFile(path.join(options.profileDirectory, "sync-config.json"), "utf8")) as TerritorySyncConfig;
       if (config.profileKind !== application.origin) throw new Error("Il profilo della memoria condivisa non corrisponde al laboratorio");
       sync = new TerritorySync(store, options.profileDirectory, config);
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    try { await consumeDailyMemory(); }
-    catch (error) { memoryError = `Acquisizioni V2 conservate in attesa: ${error instanceof Error ? sanitizeSensitiveText(error.message) : "memoria occupata"}`; }
+    // The local archive becomes available while shared memory is recovered.
+    const startupMemory = consumeDailyMemory().catch(error => {
+      memoryError = `Acquisizioni V2 conservate in attesa: ${error instanceof Error ? sanitizeSensitiveText(error.message) : "memoria occupata"}`;
+    }).finally(publish);
     const handle = (name: string, handler: (value: unknown) => unknown) => {
       channels.push(`territory:${name}`);
       ipcMain.handle(`territory:${name}`, (event, value) => {
@@ -168,13 +168,16 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
         return handler(value);
       });
     };
-    handle("snapshot", () => ({ ...application.snapshot(), integrated: options.integrated ?? false, operational }));
+    handle("snapshot", value => ({
+      ...application.snapshotForRenderer(z.string().max(64).optional().parse(value)),
+      integrated: options.integrated ?? false, operational
+    }));
     handle("open-browser", () => options.openBrowser?.() ?? Promise.reject(new Error("Apri il Chrome dedicato dalla procedura di collaudo")));
     handle("test-settings", () => liveConfig ? testSettings(store.read(), liveConfig) : { live: false });
     handle("configure-tests", async value => {
       if (operational) throw new Error("Il Worker V2 integrato usa le selezioni operative, senza una lista di schede di prova");
       if (!liveConfig || !(provider instanceof LiveProvider)) throw new Error("Le prove reali sono escluse dalla simulazione");
-      if (application.snapshot().activeRun) throw new Error("Attendi la fine dell'operazione prima di cambiare le schede di prova");
+      if (application.hasActiveRun) throw new Error("Attendi la fine dell'operazione prima di cambiare le schede di prova");
       const choice = z.object({ keys: z.array(id).max(10), allowCreate: z.boolean(), confirmed: z.boolean() }).refine(v => !v.keys.length || v.confirmed, "Conferma le schede di prova prima di abilitarle").parse(value);
       const config = configureTestSettings(store.read(), liveConfig, choice.keys, choice.allowCreate, workBrowser);
       syncing = true;
@@ -203,6 +206,7 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
       }
     });
     const ensureSynchronized=async()=>{
+      await startupMemory;
       return synchronizeUntilAcknowledged(()=>syncLoop.flush(),async()=>{
         if(!sync)throw Error('Memoria online non disponibile: il Worker riprova automaticamente.');
         return sync.status();
@@ -346,6 +350,7 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
       return response === 1;
     }));
     handle("sister-queue-start", async () => {
+      await startupMemory;
       if (application.hasActiveRun) throw Error("Esiste già una lavorazione attiva");
       if (options.onlineCredentials && options.live) {
         await ensureSynchronized();
@@ -394,6 +399,7 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
     handle("sister-street-settings", async value => { const v = z.object({ streetId: id, settings: sisterStreetSettingsSchema }).strict().parse(value); await application.configureSisterStreet(v.streetId, v.settings); });
     handle("correct", async value => { const v = z.object({ key: id, note: z.string().max(5000), correction: z.object({ address: z.string().min(1).max(500).optional(), category: z.string().min(1).max(20).optional(), owners: z.array(sourceOwner).max(100).optional() }) }).parse(value); await application.correct(v.key, v.correction, v.note); });
     handle("start", async value => {
+      await startupMemory;
       if(application.hasActiveRun) throw Error("Esiste già una lavorazione attiva");
       if (options.onlineCredentials && options.live) await ensureSynchronized();
       const v = z.object({ queue: z.boolean().default(false), flashOwner: z.string().regex(/^[A-Z0-9]{16}$/).optional(), streetId: id.optional(), query: unitQuerySchema.optional(), operation: z.enum(["scan", "compare", "apply"]), selected: z.array(id).max(10000).default([]), resumeId: id.optional(), settings: runSettingsSchema.optional() }).parse(value);
@@ -444,7 +450,7 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
 
     return {
       application,
-      consumeDailyMemory,
+      consumeDailyMemory: async () => { await startupMemory; await consumeDailyMemory(); },
       hasAcquisitionVersion: (jobId: string, version: string | undefined) => {
         const record = store.readSelected(state => state.history?.find(record => record.id === jobId));
         return Boolean(record && version && record.at === version);
@@ -453,6 +459,7 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
       async close() {
         closing = true;
         application.pause(); await application.waitForIdle();
+        await startupMemory;
         await syncLoop.close();
         if(operationLease?.held){try{await finishSharedSession();}catch{/* Reservation retained for recovery. */}operationLease.stop();}
         unsubscribeCommits?.();

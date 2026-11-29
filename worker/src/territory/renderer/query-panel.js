@@ -200,5 +200,12 @@ export function createQueryPanel(context) {
     $("zone-form").onsubmit = safely(async event => { event.preventDefault(); const chosenZones = values("q-zones"), savedId = await api.saveZone({ name: $("zone-name").value, streetIds: [...zoneChosen], ...($("zone-edit").value ? { id: $("zone-edit").value } : {}) }); catalog = await api.queryCatalog(); pickers["q-zones"].setRows(rows(catalog.zones, z => z.id, z => z.name, z => z.streetIds.length + " vie")); pickers["q-zones"].fill(chosenZones); document.querySelector("#zone-manager > summary").textContent = "Gestisci zone di vie (" + catalog.zones.length + ")"; $("zone-edit").innerHTML = '<option value="">Nuova zona</option>' + options(catalog.zones.map(z => [z.id,z.name]), [savedId]); feedback("Zona conservata"); await preview(true); });
     await preview();
   }
-  return { open, get active() { return active(); }, refresh: () => preview(true) };
+  return {
+    open,
+    get active() { return active(); },
+    refresh: () => {
+      if (result && context.snapshot()?.activeRun) { renderResults(); return; }
+      return preview(true);
+    }
+  };
 }
