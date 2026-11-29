@@ -1,20 +1,97 @@
 export function createSisterBulk({api,escape,snapshot}) {
   const $=id=>document.getElementById(id), dialog=$('sister-bulk-dialog');
-  let timer, loading=false, lastQueue;
+  let timer, loading = false, lastQueue, data, scope = 'all', page = 0;
+  const pageSize = 50;
   const label=s=>`${s.name} · ${s.locality} [${s.id}]`;
   const act=fn=>async event=>{event?.preventDefault();try{$('sister-bulk-feedback').textContent='';await fn();await refresh();}catch(error){$('sister-bulk-feedback').textContent=error.message.replace(/^Error invoking remote method '[^']+': Error: /,"");}};
   async function refresh(){
     if(!dialog.open||loading)return;
     loading=true;
     try {
-      const data=await api.sisterQueue();if(!dialog.open)return;
-      const version=JSON.stringify(data);
-      if(version===lastQueue)return;
-      lastQueue=version;
-      const states={ready:'Pronta',running:'In acquisizione',paused:'Da riprendere',completed:'Acquisita'};
-      $('sister-bulk-rows').innerHTML=data.entries.length?data.entries.map(e=>`<tr><td><strong>${escape(e.name)}</strong><small>${escape(e.municipality)} · ${escape(e.streetId)}</small></td><td>${escape(e.searchText)}</td><td>${escape(e.matchedName || e.resultName)}</td><td><strong>${e.status==='paused'&&e.needsStreetReview?'Via da verificare':states[e.status]}</strong> · ${e.handled}${e.total!==null?'/'+e.total:''}${e.anomalies?`<small>${e.anomalies} righe da verificare</small>`:''}${e.error?`<small>${escape(e.error)}</small>`:''}</td><td>${e.canEdit?`<button data-no-icon data-sister-edit="${escape(e.streetId)}" ${data.active?'disabled':''}>Modifica</button>`:''}<button data-no-icon data-sister-remove="${escape(e.streetId)}" ${data.active?'disabled':''}>Rimuovi</button></td></tr>`).join(''):'<tr><td colspan="5">Aggiungi una via da qui o un’intera zona da «Vie per zona».</td></tr>';
-      dialog.querySelectorAll('[data-sister-remove]').forEach(b=>b.onclick=act(()=>api.sisterQueueRemove(b.dataset.sisterRemove)));
-      dialog.querySelectorAll('[data-sister-edit]').forEach(b=>b.onclick=()=>{const entry=data.entries.find(e=>e.streetId===b.dataset.sisterEdit),street=snapshot().streets.find(s=>s.id===entry.streetId);$('sister-bulk-street').value=label(street);$('sister-bulk-keyword').value=entry.searchText;$('sister-bulk-name').value=entry.resultName;$('sister-bulk-keyword').focus();});
+      const next = await api.sisterQueue();
+      if (!dialog.open) return;
+      const version = JSON.stringify(next);
+      if (version === lastQueue) return;
+      if (lastQueue === undefined || (next.active && !data?.active)) {
+        scope = next.active ? 'attention' : 'all';
+        page = 0;
+      }
+      lastQueue = version;
+      data = next;
+      render();
+    } finally { loading = false; }
+  }
+  function render() {
+    const attention = data.entries.filter(entry => entry.status === 'paused');
+    const complete = data.entries.filter(entry => entry.status === 'completed');
+    const pending = data.entries.filter(entry => entry.status === 'ready');
+    const running = data.entries.find(entry => entry.status === 'running');
+    const current = $('sister-bulk-current');
+    current.hidden = !running;
+    if (running) {
+      const progress = running.total > 0 ? '<progress max="' + running.total + '" value="' + running.handled + '" aria-label="Unità lette"></progress>' : '';
+      const html = '<strong>In acquisizione · ' + escape(running.name) + '</strong><span class="meta">' + running.handled + (running.total === null ? ' unità lette' : ' / ' + running.total + ' unità lette') + '</span>' + progress + (pending[0] ? '<span class="meta">Prossima · ' + escape(pending[0].name) + '</span>' : '');
+      if (current.dataset.markup !== html) { current.innerHTML = html; current.dataset.markup = html; }
+    }
+    const groups = [['all','Tutte',data.entries], ['pending','In attesa',pending], ['attention','Da riprendere',attention], ['complete','Acquisite',complete]];
+    const rows = groups.find(([id]) => id === scope)[2];
+    page = Math.min(page, Math.max(0, Math.ceil(rows.length / pageSize) - 1));
+    const start = page * pageSize;
+    const scopes = $('sister-bulk-scopes');
+    if (!scopes.children.length) {
+      for (const [id] of groups) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.onclick = () => { scope = id; page = 0; render(); };
+        scopes.append(button);
+      }
+    }
+    groups.forEach(([id,label,entries],index) => {
+      const button = scopes.children[index];
+      const name = label + ' (' + entries.length + ')';
+      if (button.textContent !== name) button.textContent = name;
+      button.setAttribute('aria-pressed', String(scope === id));
+    });
+    const body = $('sister-bulk-rows');
+    const visible = rows.slice(start, start + pageSize);
+    const visibleKeys = new Set(visible.map(entry => entry.streetId));
+    for (const row of Array.from(body.rows)) {
+      if (!visibleKeys.has(row.dataset.street)) row.remove();
+    }
+    const mounted = new Map(Array.from(body.rows).map(row => [row.dataset.street,row]));
+    const states = {ready:'Pronta',running:'In acquisizione',paused:'Da riprendere',completed:'Acquisita'};
+    visible.forEach((entry,index) => {
+      const row = mounted.get(entry.streetId) ?? document.createElement('tr');
+      row.dataset.street = entry.streetId;
+      const html = `<td><strong>${escape(entry.name)}</strong><small>${escape(entry.municipality)}</small></td><td>${escape(entry.searchText)}</td><td>${escape(entry.matchedName || entry.resultName)}</td><td><strong>${entry.status==='paused'&&entry.needsStreetReview?'Via da verificare':states[entry.status]}</strong> · ${entry.handled}${entry.total!==null?'/'+entry.total:''}${entry.anomalies?`<small>${entry.anomalies} righe da verificare</small>`:''}${entry.error?`<small>${escape(entry.error)}</small>`:''}</td><td>${entry.canEdit?`<button data-no-icon data-sister-edit ${data.active?'disabled':''}>Modifica</button>`:''}<button data-no-icon data-sister-remove ${data.active?'disabled':''}>Rimuovi</button></td>`;
+      if (row.dataset.markup !== html) {
+        row.innerHTML = html;
+        row.dataset.markup = html;
+        row.querySelector('[data-sister-remove]').onclick = act(() => api.sisterQueueRemove(entry.streetId));
+        const edit = row.querySelector('[data-sister-edit]');
+        if (edit) edit.onclick = () => {
+          const street = snapshot().streets.find(street => street.id === entry.streetId);
+          if (!street) return;
+          $('sister-bulk-street').value = label(street);
+          $('sister-bulk-keyword').value = entry.searchText;
+          $('sister-bulk-name').value = entry.resultName;
+          $('sister-bulk-keyword').focus();
+        };
+      }
+      if (body.rows[index] !== row) body.insertBefore(row, body.rows[index] || null);
+    });
+    if (!visible.length) body.innerHTML = '<tr><td colspan="5">' + (data.entries.length ? 'Nessuna via in questo stato.' : 'Aggiungi una via da qui o un’intera zona da «Vie per zona».') + '</td></tr>';
+    const pager = $('sister-bulk-pager');
+    if (!pager.children.length) {
+      pager.innerHTML = '<button>Precedente</button><span class="meta" role="status"></span><button>Successiva</button>';
+      pager.firstElementChild.onclick = () => { page--; render(); };
+      pager.lastElementChild.onclick = () => { page++; render(); };
+    }
+    pager.hidden = rows.length <= pageSize;
+    pager.firstElementChild.disabled = page === 0;
+    pager.lastElementChild.disabled = start + pageSize >= rows.length;
+    const range = (start + 1) + '–' + Math.min(start + pageSize,rows.length) + ' di ' + rows.length;
+    if (pager.children[1].textContent !== range) pager.children[1].textContent = range;
       const completed=data.entries.filter(e=>e.status==='completed').length;
       const reviews=data.entries.filter(e=>e.status==='paused'&&e.needsStreetReview).length;
       $('sister-bulk-summary').textContent=`${completed}/${data.entries.length} vie acquisite${reviews?` · ${reviews} vie da verificare`:''}${data.active?' · giro in corso':''}${data.entries.some(e=>e.anomalies)?` · ${data.entries.reduce((sum,e)=>sum+(e.anomalies||0),0)} immobili da verificare`:''}`;
@@ -23,7 +100,6 @@ export function createSisterBulk({api,escape,snapshot}) {
       $('sister-bulk-pause').disabled=!data.active;
       $('sister-bulk-clear').disabled=data.active||!data.entries.length;
       for(const control of $('sister-bulk-form').elements)control.disabled=data.active;
-    }finally{loading=false;}
   }
   $('sister-bulk-open').onclick=act(async()=>{
     if(!snapshot())throw Error('Attendi il caricamento delle vie');

@@ -28,6 +28,7 @@ contextBridge.exposeInMainWorld('territory', Object.freeze({
   unitDetail: id => ipcRenderer.invoke('territory:unit-detail', id),
   queryCatalog: () => ipcRenderer.invoke('territory:query-catalog'),
   query: value => ipcRenderer.invoke('territory:query', value),
+  queryPage: value => ipcRenderer.invoke('territory:query-page', value),
   saveZone: value => ipcRenderer.invoke('territory:save-zone', value),
   saveQuery: value => ipcRenderer.invoke('territory:save-query', value),
   bindNetwork: value => ipcRenderer.invoke('territory:bind-network', value),

@@ -148,7 +148,7 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
     historyLimit = 50;
   let unitSearch = "",
     unitFilter = "",
-    renderedContext = null, expandedUnitKey = null, unitSort={key:"civic",direction:"asc"};
+    renderedContext = null, unitPage = 0, expandedUnitKey = null, unitSort={key:"civic",direction:"asc"};
   // Restore reading and keyboard context across data refreshes, by record identity.
   function remember(root) {
     const active = document.activeElement;
@@ -657,6 +657,7 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
     if (dialogOpener?.isConnected && dialogOpener.getClientRects().length) dialogOpener.focus({ preventScroll: true });
     else streetSearch.focus();
   });
+  const streetPageSize = 50;
   async function choose(id) {
     if (dirty) {
       feedback(
@@ -665,6 +666,7 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
       );
       return;
     }
+    if (id !== selectedStreet) { unitPage = 0; expandedUnitKey = null; }
     const chosen = await api.detail(id);
     streetSearch.setValue(chosen.street.name);
     quarantineView = false;
@@ -859,8 +861,11 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
       };
     } else if (tab === "units") {
       const rows = unitRows();
+      unitPage = Math.min(unitPage, Math.max(0, Math.ceil(rows.length / streetPageSize) - 1));
+      const firstRow = unitPage * streetPageSize;
+      const pageRows = rows.slice(firstRow, firstRow + streetPageSize);
       $("detail-body").innerHTML =
-        `<div class="unit-toolbar" ${detail.units.length ? "" : "hidden"}><label class="unit-search-control" for="unit-search"><span class="sr-only">Cerca negli immobili</span>${icon("search")}<input id="unit-search" type="search" placeholder="Cerca civico, catasto o intestatario" value="${escape(unitSearch)}"></label><label class="unit-state-control" for="unit-filter"><span class="sr-only">Mostra immobili</span><select id="unit-filter" aria-label="Mostra immobili"><option value="">Tutti</option><option value="ready">Selezionabili (${counts.ready})</option><option value="never">Mai lavorati</option><option value="recent">Import entro 30 giorni</option><option value="aging">Lavorati da 31 a 60 giorni</option><option value="older">Lavorati da 61 a 90 giorni</option><option value="stale">Import oltre 90 giorni</option><option value="selected">Solo selezionati (${selected.size})</option></select></label>${detail.units.length ? unitFiltersHtml() : ""}</div>${rows.length ? unitTableHtml(rows,{escape,selected,disabled:Boolean(snapshot.activeRun),queued:new Set(snapshot.queueKeys),expandedKey:expandedUnitKey,renderDetails:unitHtml,sort:unitSort,rowMeta:u=>({disabled:!ready(u)})}) : `<div class="empty-state"><h3>${detail.units.length ? "Nessun immobile con questi filtri" : "Nessun immobile conservato"}</h3><p>${detail.units.length ? "Cambia ricerca o azzera i filtri." : "Aggiorna la lettura da SISTER."}</p>${detail.units.length ? '<button id="unit-empty-action">Azzera filtri immobili</button>' : ""}</div>`}<footer class="selection-bar" ${detail.units.length ? "" : "hidden"}><div><strong id="selection-count"></strong><span class="meta" id="selection-plan"></span></div><div class="actions"><button id="select-all" ${disabled}>Seleziona tutti</button><button id="clear-selection" class="quiet">Deseleziona</button><button id="enqueue" class="primary" ${disabled || !selected.size ? "disabled" : ""}>Aggiungi alla coda (${selected.size})</button><button id="street-open-queue" class="primary" data-open-queue hidden>Apri coda</button></div><p hidden id="selection-help"></p></footer>`;
+        `<div class="unit-toolbar" ${detail.units.length ? "" : "hidden"}><label class="unit-search-control" for="unit-search"><span class="sr-only">Cerca negli immobili</span>${icon("search")}<input id="unit-search" type="search" placeholder="Cerca civico, catasto o intestatario" value="${escape(unitSearch)}"></label><label class="unit-state-control" for="unit-filter"><span class="sr-only">Mostra immobili</span><select id="unit-filter" aria-label="Mostra immobili"><option value="">Tutti</option><option value="ready">Selezionabili (${counts.ready})</option><option value="never">Mai lavorati</option><option value="recent">Import entro 30 giorni</option><option value="aging">Lavorati da 31 a 60 giorni</option><option value="older">Lavorati da 61 a 90 giorni</option><option value="stale">Import oltre 90 giorni</option><option value="selected">Solo selezionati (${selected.size})</option></select></label>${detail.units.length ? unitFiltersHtml() : ""}</div>${rows.length ? unitTableHtml(pageRows,{escape,selected,disabled:Boolean(snapshot.activeRun),queued:new Set(snapshot.queueKeys),expandedKey:expandedUnitKey,renderDetails:unitHtml,sort:unitSort,rowMeta:u=>({disabled:!ready(u)})}) : `<div class="empty-state"><h3>${detail.units.length ? "Nessun immobile con questi filtri" : "Nessun immobile conservato"}</h3><p>${detail.units.length ? "Cambia ricerca o azzera i filtri." : "Aggiorna la lettura da SISTER."}</p>${detail.units.length ? '<button id="unit-empty-action">Azzera filtri immobili</button>' : ""}</div>`}<footer class="selection-bar" ${detail.units.length ? "" : "hidden"}><div><strong id="selection-count"></strong><span class="meta" id="selection-plan"></span></div><div class="actions"><button id="select-all" ${disabled}>Seleziona tutti</button><button id="clear-selection" class="quiet">Deseleziona</button><button id="enqueue" class="primary" ${disabled || !selected.size ? "disabled" : ""}>Aggiungi alla coda (${selected.size})</button><button id="street-open-queue" class="primary" data-open-queue hidden>Apri coda</button></div><p hidden id="selection-help"></p></footer>`;
       $("unit-filter").value = unitFilter;
       for (const id of ["unit-search", "unit-filter"])
         $(id).addEventListener(
@@ -876,6 +881,7 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
             }
             if (id === "unit-search") unitSearch = event.target.value;
             else unitFilter = event.target.value;
+            unitPage = 0;
             renderDetail();
           },
         );
@@ -907,6 +913,25 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
         renderDetail();
       };
       bindUnitFilters();
+      if (rows.length > streetPageSize) {
+        const pager = document.createElement("div");
+        pager.className = "query-pagination";
+        pager.innerHTML = '<button>Precedente</button><span class="meta" role="status"></span><button>Successiva</button>';
+        pager.children[1].textContent = (firstRow + 1) + "–" + (firstRow + pageRows.length) + " di " + rows.length;
+        pager.firstElementChild.disabled = unitPage === 0;
+        pager.lastElementChild.disabled = firstRow + pageRows.length >= rows.length;
+        [pager.firstElementChild, pager.lastElementChild].forEach((button, index) => {
+          button.onclick = () => {
+            if (dirty) return feedback("Salva o annulla le correzioni prima di cambiare pagina.", true);
+            unitPage += index === 0 ? -1 : 1;
+            renderDetail();
+            $("detail-body").querySelector(".unit-table-scroll")?.scrollTo(0, 0);
+            const controls = $("detail-body").querySelectorAll(".query-pagination button:not(:disabled)");
+            controls[index === 0 ? 0 : controls.length - 1]?.focus();
+          };
+        });
+        $("detail-body").querySelector(".selection-bar").before(pager);
+      }
       $("enqueue").onclick = safe(async () => {
         if (dirty) return feedback("Salva o annulla le modifiche prima di aggiungere alla coda.", true);
         const count = await api.enqueue({ keys: detail.units.filter(u=>selected.has(u.key)&&ready(u)).map(u=>u.key), streetId: selectedStreet });
@@ -914,7 +939,7 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
       });
       $("detail-body").querySelectorAll('[data-unit-sort]').forEach(button=>{button.onclick=()=>{
         if(dirty)return feedback('Salva o annulla le correzioni prima di ordinare.',true);
-        const key=button.dataset.unitSort;unitSort=nextUnitSort(unitSort,key);renderDetail();
+        const key=button.dataset.unitSort;unitSort=nextUnitSort(unitSort,key);unitPage=0;renderDetail();
         $("detail-body").querySelector('.unit-table-scroll').scrollTop=0;
         $("detail-body").querySelector(`[data-unit-sort="${key}"]`)?.focus({preventScroll:true});
       };});
@@ -1685,7 +1710,7 @@ import { gradientStops, importGradientRenderer } from "./import-gradient.js";
   });
   const queryPanel = createQueryPanel({ api, escape, feedback, notifyRunIssue, snapshot: () => snapshot, refresh, openQueue: () => queuePanel.open(),
     open: async () => { if (dirty) { feedback("Salva o annulla le modifiche prima di aprire le query.", true); return false; } selectedStreet = null; detail = null; renderedContext = null; quarantineView = networkView = historyView = testsView = false; $("inspector").classList.remove("street-inspector"); $("inspector").innerHTML = ""; $("detail-dialog").scrollTop = 0; openDialog("Query immobili"); return true; },
-    openUnit: async unit => { if (!unit.streetIds.length) return feedback("Associa questo immobile a una via dallo storico prima di lavorarlo.", true); await choose(unit.streetIds[0]); expandedUnitKey=unit.key; renderDetail(); const panel=document.getElementById(`unit-panel-${unit.key}`); if(panel){panel.querySelector('[data-disclosure$=":record"]').open=true;panel.scrollIntoView({block:"nearest"});} }
+    openUnit: async unit => { if (!unit.streetIds.length) return feedback("Associa questo immobile a una via dallo storico prima di lavorarlo.", true); await choose(unit.streetIds[0]); expandedUnitKey=unit.key; unitPage=Math.max(0,Math.floor(unitRows().findIndex(row=>row.key===unit.key)/streetPageSize)); renderDetail(); const panel=document.getElementById(`unit-panel-${unit.key}`); if(panel){panel.querySelector('[data-disclosure$=":record"]').open=true;panel.scrollIntoView({block:"nearest"});} }
   });
   const queuePanel = createQueuePanel({ api, escape, date, feedback, safe, markDirty, saved, remember, restore, progressContent, notifyRunIssue,
     snapshot: () => snapshot, dirty: () => dirty, refresh,

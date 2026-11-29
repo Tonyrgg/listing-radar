@@ -10,8 +10,7 @@ export function unitPosition(source: SourceProperty) {
 }
 const knownFirst = (a: string | null | undefined, b: string | null | undefined) =>
   a && b ? natural.compare(a, b) : a ? -1 : b ? 1 : 0;
-export function compareSourceProperties(a: SourceProperty, b: SourceProperty): number {
-  const ap = unitPosition(a), bp = unitPosition(b);
+export function compareSourceProperties(a: SourceProperty, b: SourceProperty, ap = unitPosition(a), bp = unitPosition(b)): number {
   const ac = ap.civic && ap.civic !== "." ? splitCivicNumberAndLetter(ap.civic) : null;
   const bc = bp.civic && bp.civic !== "." ? splitCivicNumberAndLetter(bp.civic) : null;
   const civic = knownFirst(ac?.number, bc?.number) || natural.compare(ac?.letter ?? "", bc?.letter ?? "");

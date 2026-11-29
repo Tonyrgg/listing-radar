@@ -33,6 +33,29 @@ async function setup() {
   return { directory, store, app, routes, failOnce: () => { breakApply = true; } };
 }
 describe("query combinate e zone di vie", () => {
+  it("pagina proiezioni leggere, separa le vie e aggiorna la selezionabilità dopo l'accodamento", async () => {
+    const { app, store } = await setup();
+    const samples = Object.values(store.read().units).filter(unit => unit.streetIds.includes("a"));
+    await store.change(state => {
+      for (let index = 0; index < 52; index++) {
+        const unit = structuredClone(samples[0]!);
+        unit.key = "unit-" + index;
+        state.units[unit.key] = unit;
+      }
+    });
+    const first = app.queryPage({}, 0, "a", true);
+    const second = app.queryPage({}, 1, "a", false);
+    expect(first.units).toHaveLength(50);
+    expect(second.units.length).toBeGreaterThan(0);
+    expect(new Set([...first.units, ...second.units].map(unit => unit.key)).size).toBe(first.total);
+    expect(first.archiveTotal).toBeGreaterThan(first.total);
+    expect(first.units[0]).not.toHaveProperty("observations");
+    expect(first.units[0]!.source.owners[0]).not.toHaveProperty("taxCode");
+    expect(app.queryPage({}, 0, "b", false).units.every(unit => !first.units.some(row => row.key === unit.key))).toBe(true);
+    const key = samples.find(unit => first.selectedKeys.includes(unit.key))!.key;
+    await app.enqueue([key]);
+    expect(app.queryPage({}, 0, "a", true).selectedKeys).not.toContain(key);
+  });
   it("ordina le unità dello stesso civico con piano e vani confrontabili", async () => {
     const { app } = await setup();
     const { source } = app.detail("a").units[0]!;

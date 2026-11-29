@@ -22,7 +22,30 @@ try {
  }
  await page.locator('#sister-bulk-start').click();
  await page.waitForFunction(()=>document.querySelector('#sister-bulk-summary').textContent.includes('2/2'),{},{timeout:30000});
+ await page.getByRole('button',{name:'Acquisite (2)'}).click();
  await page.screenshot({path:'../.runtime/sister-bulk-ui/desktop.png'});
  assert.equal(await page.locator('#sister-bulk-rows tr').count(),2);assert.deepEqual(errors,[]);
- console.log(JSON.stringify({ok:true,streets:2,completed:2,errors}));
+ await page.locator('#sister-bulk-close').click();
+ await page.locator('#query-manager').click();
+ const rows = page.locator('[data-query-unit]');
+ await rows.first().waitFor();
+ const initialCount = await rows.count();
+ await page.locator('#q-all').click();
+ await page.waitForFunction(count => document.querySelectorAll('[data-query-unit]').length > count, initialCount);
+ const choice = page.locator('[data-query-select]:not(:disabled)').first();
+ await choice.check();
+ const key = await choice.getAttribute('data-query-select');
+ await page.locator('[data-query-open="' + key + '"]').click();
+ await page.locator('#query-unit-detail .unit-expanded').waitFor();
+ await page.locator('#q-close-detail').click();
+ assert.equal(await choice.isChecked(),true);
+ await page.locator('#q-enqueue').click();
+ await page.waitForFunction(async key => (await window.territory.snapshot()).queueKeys.includes(key), key);
+ await page.locator('#detail-close').click();
+ await page.locator('#queue-manager').click();
+ await page.locator('[data-queue-scope="ready"]').waitFor();
+ await page.locator('[data-queue-scope="attention"]').click();
+ assert.equal(await page.locator('#queue-content .unit-table-row').count(),0);
+ assert.deepEqual(errors,[]);
+ console.log(JSON.stringify({ok:true,streets:2,completed:2,queryDetail:true,queueScopes:true,errors}));
 } finally {await app.close();}

@@ -376,8 +376,15 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
     handle("queue-clear", value => { const v = z.object({ revision: z.number().int().nonnegative() }).strict().parse(value); return application.clearQueue(v.revision); });
     handle("quarantine", () => application.quarantineList());
     handle("unit-detail", value => application.unitDetail(id.parse(value)));
-    handle("query-catalog", () => application.queryCatalog());
+    handle("query-catalog", () => {
+      const catalog = application.queryCatalog();
+      return { ...catalog, owners: catalog.owners.map(({ taxCode, name, properties }) => ({ taxCode, name, properties })) };
+    });
     handle("query", value => { const v = z.object({ query: unitQuerySchema, limit: z.number().int().min(1).max(10000).default(100) }).parse(value); return application.query(v.query, v.limit); });
+    handle("query-page", value => {
+      const v = z.object({ query: unitQuerySchema, page: z.number().int().min(0).max(100000), streetId: z.string().max(200).nullable(), selectAll: z.boolean().default(false) }).parse(value);
+      return application.queryPage(v.query, v.page, v.streetId, v.selectAll);
+    });
     handle("save-zone", async value => { const v = z.object({ id: id.optional(), name: z.string().trim().min(1).max(80), streetIds: z.array(id).min(1).max(3000) }).parse(value); return application.saveZone(v.name, v.streetIds, v.id); });
     handle("save-query", async value => { const v = z.object({ id: id.optional(), name: z.string().trim().min(1).max(80), query: unitQuerySchema }).parse(value); return application.saveQuery(v.name, v.query, v.id); });
     handle("bind-network", async value => { const v = z.object({ networkId: id, officialId: id }).parse(value); await application.bindNetwork(v.networkId, v.officialId); });

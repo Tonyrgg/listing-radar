@@ -39,6 +39,7 @@ export class TerritoryApplication {
   private fatalError: string | null = null;
   private presentationRevision = 0;
   private mapCache: { key: string; snapshot: ReturnType<TerritoryApplication["buildSnapshot"]> } | null = null;
+  private queryCache: { key: string; matches: ReturnType<TerritoryApplication["indexQuery"]> } | null = null;
   constructor(readonly store: TerritoryStore, private readonly provider: TerritoryProvider, private readonly changed: () => void = () => {}, private readonly recoveryDelayMs = 5000, private readonly beforeNextItem?: () => Promise<void>) {}
   bulkExecution: Promise<void> | null = null;
   onBulkPause?: (reason?: string) => void;
@@ -353,6 +354,64 @@ export class TerritoryApplication {
   queryCatalog() { return this.store.readProjected(queryCatalog); }
   query(input: unknown, limit = 100) {
     return this.store.readProjected(state => this.buildQuery(state, input, limit));
+  }
+  private indexQuery(state: Readonly<TerritoryState>, query: ReturnType<typeof unitQuerySchema.parse>) {
+    const keys = queryUnitKeys(state, query);
+    const streets = new Map(state.streets.map(street => [street.id, street]));
+    const groups = new Map<string, { id: string; name: string; locality: string; keys: string[] }>();
+    for (const key of keys) {
+      const linked = state.units[key]!.streetIds.map(id => streets.get(id)).find(street => street && !street.outsideUrbanArea);
+      const street = linked?.linkedOfficialId ? streets.get(linked.linkedOfficialId) ?? linked : linked;
+      const id = street?.id ?? "";
+      const group = groups.get(id) ?? { id, name: street?.name ?? "Via da associare", locality: street?.locality ?? "", keys: [] };
+      group.keys.push(key);
+      groups.set(id, group);
+    }
+    const sortedGroups = [...groups.values()].sort((a, b) => Number(!a.id) - Number(!b.id) || a.name.localeCompare(b.name, "it"));
+    for (const group of sortedGroups) {
+      const sources = new Map(group.keys.map(key => {
+        const source = effectiveSource(state.units[key]!);
+        return [key, { source, position: unitPosition(source) }] as const;
+      }));
+      group.keys.sort((a, b) => {
+        const first = sources.get(a)!, second = sources.get(b)!;
+        return compareSourceProperties(first.source, second.source, first.position, second.position);
+      });
+    }
+    return { keys: sortedGroups.flatMap(group => group.keys), groups: sortedGroups, work: propertyWorkIndex(state) };
+  }
+  queryPage(input: unknown, page: number, streetId: string | null, selectAll: boolean) {
+    const query = unitQuerySchema.parse(input);
+    return this.store.readProjected(state => {
+      const cacheKey = JSON.stringify([this.store.revision, this.presentationRevision, Math.floor(Date.now() / 60000), query]);
+      if (this.queryCache?.key !== cacheKey) this.queryCache = { key: cacheKey, matches: this.indexQuery(state, query) };
+      const { keys, groups, work } = this.queryCache.matches;
+      const inScope = streetId === null ? keys : groups.find(group => group.id === streetId)?.keys ?? [];
+      const isQueueable = (key: string) => {
+        if (state.importQueue?.[key] || !queueStreet(state, state.units[key]!)) return false;
+        if (importAge(work.activity.get(key) ?? null).tone !== "recent") return true;
+        try { return Boolean(pendingUnitImport(state, key)); } catch { return false; }
+      };
+      const size = 50;
+      page = Math.min(page, Math.max(0, Math.ceil(inScope.length / size) - 1));
+      const units = inScope.slice(page * size, (page + 1) * size).map(key => {
+        const unit = state.units[key]!;
+        const source = effectiveSource(unit);
+        return { key, source: { fullAddress: source.fullAddress, category: source.category, cadastral: source.cadastral,
+          owners: source.owners.map(owner => ({ fullName: owner.fullName })) },
+          position: unitPosition(source), assessment: unit.assessment && { kind: unit.assessment.kind },
+          recentActivity: importAge(work.activity.get(key) ?? null).tone === "recent",
+          queued: Boolean(state.importQueue?.[key]), queueable: isQueueable(key) };
+      });
+      const runs = state.runs.filter(run => run.query).slice(-20).map(run => ({
+        id: run.id, state: run.state, operation: run.operation, streetId: run.streetId,
+        handled: run.handled, total: run.total, error: run.error,
+        issue: Object.values(run.skipped ?? {})[0]?.reason
+      }));
+      return { query, page, size, total: inScope.length, archiveTotal: keys.length, units, runs,
+        groups: groups.map(({ keys, ...group }) => ({ ...group, count: keys.length })),
+        selectedKeys: selectAll ? inScope.filter(isQueueable) : [] };
+    });
   }
   private buildQuery(state: Readonly<TerritoryState>, input: unknown, limit: number) {
     const query = unitQuerySchema.parse(input), keys = queryUnitKeys(state, query), work = propertyWorkIndex(state);
