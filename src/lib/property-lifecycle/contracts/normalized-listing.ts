@@ -214,6 +214,7 @@ export function finalizeNormalizedListing(input: ListingWithoutHash): Normalized
       observedAt: input.observedAt, sourceRecordedAt: input.source.soldAt, metadata: {},
     }] };
   }
+  const pinAddressLookup = input.provenance.pinAddressLookup;
   const hashInput = {
     ...input,
     // Optional evidence fields absent on historical observations must not change their hash merely to null.
@@ -222,6 +223,9 @@ export function finalizeNormalizedListing(input: ListingWithoutHash): Normalized
     provenance: {
       ...input.provenance,
       publishedMapPin: input.provenance.publishedMapPin ? true : input.provenance.publishedMapPin,
+      pinAddressLookup: pinAddressLookup && typeof pinAddressLookup === "object" && "sourceUrl" in pinAddressLookup
+        ? pinAddressLookup.sourceUrl
+        : undefined,
       publicLocationEvidence: Array.isArray(input.provenance.publicLocationEvidence)
         ? input.provenance.publicLocationEvidence.filter(claim =>
           !["PROPERTY_JSONLD_GEO", "PUBLISHED_MAP_FRAME", "ADAPTER_PUBLISHED_COORDINATES"].includes(claim?.method))

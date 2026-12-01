@@ -21,6 +21,9 @@ export interface SyncResult {
   counts: SyncRunCounts;
   sourceReasons?: string[];
   responseStatus?: number;
+  persistedCount?: number;
+  deferredIdentityCount?: number;
+  newPublications?: number;
 }
 
 function numericSetting(
@@ -69,6 +72,7 @@ export async function runAgencySync(input: {
   const assetWarnings: string[] = [];
   let deferredIdentityCount=0;
   let persistedCount = 0;
+  let newPublications = 0;
 
   try {
     const inventory = await input.adapter.fetchInventory();
@@ -155,6 +159,7 @@ export async function runAgencySync(input: {
         if('deferred'in persisted&&persisted.deferred){deferredIdentityCount+=1;continue;}
         persistedCount += 1;
         if (persisted.createdPublication) {
+          newPublications += 1;
           counts.transitionedCount += 1;
         }
       } catch (error) {
@@ -251,6 +256,9 @@ export async function runAgencySync(input: {
       inventoryComplete,
       absenceEvaluationAllowed,
       counts,
+      persistedCount,
+      deferredIdentityCount,
+      newPublications,
       sourceReasons: inventory.diagnostics.reasons,
       responseStatus: inventory.response?.status,
     };

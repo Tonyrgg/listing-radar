@@ -75,8 +75,10 @@ it('recognizes the HTTP 200 browser interstitial as limited access',()=>{
 it('keeps the same listing version for decimal-only changes and saves a changed civic number',()=>{
  const original=listing();
  const withPin=rehashNormalizedListing(original,l=>({...l,location:{...l.location,latitude:41.10844,longitude:16.691429}}));
- const moved=rehashNormalizedListing(withPin,l=>({...l,location:{...l.location,latitude:41.108442,longitude:16.691431}}));
- expect(moved.contentHash).toBe(withPin.contentHash);
+ const sourceUrl='https://www.openstreetmap.org/node/1';
+ const withLookup=rehashNormalizedListing(withPin,l=>({...l,provenance:{...l.provenance,pinAddressLookup:{sourceUrl,distanceMeters:1}}}));
+ const moved=rehashNormalizedListing(withLookup,l=>({...l,location:{...l.location,latitude:41.108442,longitude:16.691431},provenance:{...l.provenance,pinAddressLookup:{sourceUrl,distanceMeters:2}}}));
+ expect(moved.contentHash).toBe(withLookup.contentHash);
  expect(moved.location.latitude).toBe(41.108442);
  const withCivic=rehashNormalizedListing(moved,l=>({...l,location:{...l.location,streetNumber:'29'}}));
  expect(withCivic.contentHash).not.toBe(moved.contentHash);
