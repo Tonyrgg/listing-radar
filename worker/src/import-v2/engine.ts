@@ -32,6 +32,7 @@ import type {
 } from "./model.js";
 import type { ImportV2Store, OwnershipWrite, TecnocloudV2Port } from "./ports.js";
 import { isManagedCrmOwnership } from "./ownership-policy.js";
+import { cadastralOwnerBlock, mergeCadastralOwnerNotes } from "./cadastral-owner-notes.js";
 import {activityCoverage,activityPrimaryOwner,romeDay,validActivityCoverage,verifiedActivityFacts} from './activity-policy.js';
 import {rememberVerifiedActivity,verifiedClientActivities,withClientActivityLock} from './activity-client-lock.js';
 import type {ActivityClaim,ActivityWriteGuard} from './activity-write-guard.js';
@@ -51,6 +52,7 @@ const NEXT_STAGE: Record<ImportV2Stage, ImportV2Stage> = {
 const timingMs = (elapsed: number) => Math.max(0, Math.round(elapsed * 1000) / 1000);
 
 export type ImportV2EngineOptions = {
+  cadastralNoteOwners?: SourceOwner[];
   resolvedActivity?: (source: SourceProperty, people: PersonResolution[]) => SourceProperty["activity"];
   activityWriteGuard?:ActivityWriteGuard;
   requireSharedActivityGuard?:boolean;
@@ -184,6 +186,7 @@ export class ImportV2Engine {
   private readonly skipReplayableCheckpoints: boolean;
   private readonly freshPeople=new Map<string,{at:number;matches:CrmPersonSnapshot[]}>();
   private readonly verifiedPeople = new Map<string, { at: number; id: string }>();
+  private readonly cadastralNoteOwners: SourceOwner[];
 
   private async saveCheckpoint(checkpoint: ImportV2Checkpoint): Promise<void> {
     const startedAt = performance.now();
@@ -197,6 +200,7 @@ export class ImportV2Engine {
     options: Partial<ImportV2EngineOptions> = {},
   ) {
     this.resolvedActivity = options.resolvedActivity;
+    this.cadastralNoteOwners = options.cadastralNoteOwners ?? [];
     this.maxTransientAttempts = Math.max(1, options.maxTransientAttempts ?? 3);
     this.calendarActivityPolicy=options.calendarActivityPolicy===true;
     this.relatedActivityCheckpoints=options.relatedActivityCheckpoints;
@@ -217,6 +221,13 @@ export class ImportV2Engine {
   /** Gli intestatari che questo import deve creare, collegare e verificare. */
   private ownersInScope(owners: SourceOwner[]): SourceOwner[] {
     return this.includeCoOwners() ? owners : [this.primaryOwner(owners)];
+  }
+  private checkpointOwners(checkpoint: ImportV2Checkpoint): SourceOwner[] {
+    const owners = checkpoint.plan!.source.owners;
+    if (!checkpoint.cadastralOwnerNotes) return this.ownersInScope(owners);
+    const primary = owners.find(owner => owner.taxCode === checkpoint.cadastralOwnerNotes!.primaryTaxCode);
+    if (!primary) throw new ImportV2Error("Proprietario principale mancante dal piano conservato", "invalid_source");
+    return [primary];
   }
 
   private throwIfInterruptionRequested(): void {
@@ -325,7 +336,7 @@ export class ImportV2Engine {
         checkpoint = await this.executeStage(checkpoint);
         if (checkpoint.stage === "people_resolved" && this.resolvedActivity && !checkpoint.activityWrite?.submittedAt && !checkpoint.activityEvidence) {
           const source = checkpoint.plan!.source;
-          const activity = this.resolvedActivity(source, checkpoint.people);
+          const activity = this.resolvedActivity(checkpoint.cadastralOwnerNotes ? { ...source, owners: this.checkpointOwners(checkpoint) } : source, checkpoint.people);
           if (activity !== source.activity) checkpoint.plan = buildPlan({ ...source, activity });
         }
         operationDurationMs = timingMs(performance.now() - operationStartedAt - this.checkpointSaveElapsedMs);
@@ -441,15 +452,24 @@ export class ImportV2Engine {
             ? { kind: "create", propertyId: null, evidence: { inventoryCount: candidates.length } }
             : { kind: choice.kind, propertyId: choice.candidate.id, evidence: { candidate: choice.candidate, propertyFirst: true } };
         }
+        let cadastralOwnerNotes = checkpoint.cadastralOwnerNotes;
+        if (!cadastralOwnerNotes && this.cadastralNoteOwners.length > 1) {
+          const owners = plan.source.owners;
+          const defaultOwner = propertyResolution?.propertyId ? await this.crm.readDefaultOwner?.(propertyResolution.propertyId) : null;
+          const primary = owners.find(owner => owner.taxCode === canonicalTaxCode(defaultOwner?.taxCode ?? "")) ?? this.primaryOwner(owners);
+          const block = cadastralOwnerBlock(this.cadastralNoteOwners, primary.taxCode);
+          if (block) cadastralOwnerNotes = { primaryTaxCode: primary.taxCode, block };
+        }
         return {
           ...checkpoint,
           propertyResolution,
-          people: await this.resolvePeople(this.ownersInScope(plan.source.owners)),
+          ...(cadastralOwnerNotes ? { cadastralOwnerNotes } : {}),
+          people: await this.resolvePeople(this.checkpointOwners({ ...checkpoint, cadastralOwnerNotes })),
           stage: NEXT_STAGE.planned,
         };
       }
       case "people_resolved":
-        return { ...checkpoint, syncedPeople: await this.syncPeople(this.ownersInScope(plan.source.owners), checkpoint), stage: NEXT_STAGE.people_resolved };
+        return { ...checkpoint, syncedPeople: await this.syncPeople(this.checkpointOwners(checkpoint), checkpoint), stage: NEXT_STAGE.people_resolved };
       case "people_synced": {
         if (checkpoint.propertyResolution) return { ...checkpoint, stage: NEXT_STAGE.people_synced };
         const { choice, linkedCount, cadastralCount } = await this.resolveProperty(plan, checkpoint.syncedPeople);
@@ -483,15 +503,30 @@ export class ImportV2Engine {
             };
           }
         }
+        const identityOnly = Boolean(checkpoint.cadastralOwnerNotes);
         const saved = resolution.kind === "create"
-          ? await this.crm.createProperty(plan, this.primaryPersonId(this.ownersInScope(plan.source.owners), checkpoint.syncedPeople))
-          : await this.crm.updateProperty(resolution.propertyId, plan);
+          ? await this.crm.createProperty(plan, this.primaryPersonId(this.checkpointOwners(checkpoint), checkpoint.syncedPeople), identityOnly)
+          : await this.crm.updateProperty(resolution.propertyId, plan, identityOnly);
         return { ...checkpoint, crmPropertyId: saved.id, stage: NEXT_STAGE.property_resolved };
       }
       case "property_synced": {
         const propertyId = this.requirePropertyId(checkpoint);
-        const owners = this.ownersInScope(plan.source.owners);
-        const expectedPersonIds = checkpoint.syncedPeople.map((person) => person.crmPersonId).sort();
+        if (!checkpoint.cadastralOwnerNotes && this.cadastralNoteOwners.length > 1
+          && !checkpoint.activityWrite?.submittedAt && !checkpoint.activityEvidence) {
+          // A legacy attempt may already have written the principal but still
+          // be waiting for secondary links. Reuse its proven person identity.
+          const current = await this.crm.readDefaultOwner?.(propertyId);
+          const taxCode = canonicalTaxCode(current?.taxCode ?? "");
+          const synced = checkpoint.syncedPeople.find(person => person.taxCode === taxCode && sameCrmRecordId(person.crmPersonId, current?.personId));
+          const block = synced ? cadastralOwnerBlock(this.cadastralNoteOwners, taxCode) : null;
+          if (block) {
+            checkpoint.cadastralOwnerNotes = { primaryTaxCode: taxCode, block };
+            checkpoint.updatedAt = this.now().toISOString();
+            await this.saveCheckpoint(checkpoint);
+          }
+        }
+        const owners = this.checkpointOwners(checkpoint);
+        const expectedPersonIds = checkpoint.syncedPeople.filter(person => owners.some(owner => owner.sourcePersonId === person.sourcePersonId)).map((person) => person.crmPersonId).sort();
         const verifiedPersonIds = [...(checkpoint.ownershipVerifiedPersonIds ?? [])].sort();
         if (JSON.stringify(verifiedPersonIds) !== JSON.stringify(expectedPersonIds)) {
           await this.verifyPeopleBeforeOwnership(owners, checkpoint.syncedPeople);
@@ -504,11 +539,12 @@ export class ImportV2Engine {
         this.throwIfInterruptionRequested();
         let ownerships;
         try { ownerships = await this.crm.replaceManagedOwnerships(propertyId, this.desiredOwnerships(owners, checkpoint.syncedPeople), {
-          keepUnlistedManagedOwners: !this.includeCoOwners(),
+          keepUnlistedManagedOwners: Boolean(checkpoint.cadastralOwnerNotes) || !this.includeCoOwners(),
+          ...(checkpoint.cadastralOwnerNotes ? { cadastralOwnerNotes: checkpoint.cadastralOwnerNotes.block } : {}),
           ...(this.replaceUnlistedPrimary ? { replaceUnlistedPrimary: true, sourceOwnerTaxCodes: plan.source.owners.map(owner => owner.taxCode) } : {}),
         }); } catch(error) {
           const failure=failureFromError(error,'property_synced',this.now());
-          if(failure.global||failure.details.protectedRecord||!['verification_failed','transient_portal'].includes(failure.kind)||!plan.source.activity.enabled||!this.calendarActivityPolicy)throw error;
+          if(checkpoint.cadastralOwnerNotes||failure.global||failure.details.protectedRecord||!['verification_failed','transient_portal'].includes(failure.kind)||!plan.source.activity.enabled||!this.calendarActivityPolicy)throw error;
           // An uncertain secondary relationship must stay unresolved, but it
           // need not suppress a task on an independently verified property and
           // primary client. The ordinary history and shared write guard apply.
@@ -526,20 +562,26 @@ export class ImportV2Engine {
         return { ...checkpoint, ownershipReplacement: ownerships.ownershipReplacement ?? checkpoint.ownershipReplacement, stage: NEXT_STAGE.property_synced };
       }
       case "ownerships_synced": {
-        const property = await this.crm.readProperty(this.requirePropertyId(checkpoint));
+        const propertyId = this.requirePropertyId(checkpoint);
+        const property = checkpoint.cadastralOwnerNotes && this.crm.readPropertyWithDefaultOwner
+          ? await this.crm.readPropertyWithDefaultOwner(propertyId) : await this.crm.readProperty(propertyId);
         if (!sameCadastralIdentity(plan.source.cadastral, property.cadastral)) {
           throw new ImportV2Error("Catasto rilevato nel CRM diverso da SISTER dopo la lettura della scheda", "verification_failed", { retryable: true });
         }
         if (!sameCrmPropertyAddress(plan.source.fullAddress, property, { allowMissingCivic: true })) {
           throw new ImportV2Error("Indirizzo rilevato nel CRM diverso da SISTER dopo la lettura della scheda", "verification_failed", { retryable: true });
         }
-        assertOwnerships(property, this.desiredOwnerships(this.ownersInScope(plan.source.owners), checkpoint.syncedPeople), !this.includeCoOwners());
+        assertOwnerships(property, this.desiredOwnerships(this.checkpointOwners(checkpoint), checkpoint.syncedPeople), Boolean(checkpoint.cadastralOwnerNotes) || !this.includeCoOwners());
+        if (checkpoint.cadastralOwnerNotes && (property.cadastralNotes === undefined
+          || mergeCadastralOwnerNotes(property.cadastralNotes, checkpoint.cadastralOwnerNotes.block) !== property.cadastralNotes)) {
+          throw new ImportV2Error("Riepilogo dei comproprietari non confermato in Note catasto", "verification_failed", { retryable: true });
+        }
         return { ...checkpoint,
           ...(plan.source.activity.enabled&&!checkpoint.activityWrite?{activityWrite:{operationId:checkpoint.itemId,preparedAt:this.now().toISOString(),submittedAt:null,baselineIds:[]}}:{}),
           stage: NEXT_STAGE.ownerships_synced };
       }
       case "verified": {
-        const client=this.primaryOwner(this.ownersInScope(plan.source.owners));
+        const client=this.primaryOwner(this.checkpointOwners(checkpoint));
         return withClientActivityLock(client.taxCode,async()=>{
           this.throwIfInterruptionRequested();
           const completed=await this.completeActivity(checkpoint);
@@ -569,8 +611,9 @@ export class ImportV2Engine {
       await this.saveCheckpoint(checkpoint);
     }
     const propertyId=this.requirePropertyId(checkpoint);
-    const primary=this.primaryOwner(this.ownersInScope(plan.source.owners));
-    const clientId=this.primaryPersonId(this.ownersInScope(plan.source.owners),checkpoint.syncedPeople);
+    const owners=this.checkpointOwners(checkpoint);
+    const primary=this.primaryOwner(owners);
+    const clientId=this.primaryPersonId(owners,checkpoint.syncedPeople);
     let claim:ActivityClaim|undefined;
     let checkedHistory:import('./ports.js').ActivityWriteRequest['history'];
     if(plan.source.activity.enabled&&this.calendarActivityPolicy&&checkpoint.activityWrite?.submittedAt&&checkpoint.activityWrite.savedActivityId){
@@ -611,7 +654,7 @@ export class ImportV2Engine {
       }
       checkedHistory={propertyId,clientId,baselineIds:history.records.filter(row=>sameCrmRecordId(row.propertyId,propertyId)).map(row=>row.id.slice(0,15)),checkedAt:history.checkedAt};
       const pending=related.find(other=>other.itemId!==checkpoint.itemId&&other.activityWrite?.submittedAt&&!verifiedActivityFacts([other]).length
-        &&(sameCrmRecordId(other.activityWrite.clientId,clientId)||(other.activityWrite.clientTaxCode??(other.plan?.source.owners.length?activityPrimaryOwner(other.plan.source.owners).taxCode:null))===primary.taxCode)
+        &&(sameCrmRecordId(other.activityWrite.clientId,clientId)||(other.activityWrite.clientTaxCode??other.cadastralOwnerNotes?.primaryTaxCode??(other.plan?.source.owners.length?activityPrimaryOwner(other.plan.source.owners).taxCode:null))===primary.taxCode)
         &&(other.activityWrite.activityDay??romeDay(new Date(other.activityWrite.submittedAt)))===day);
       if(pending)throw new ImportV2Error('Un’attività di questo cliente inviata oggi è ancora da verificare. Nessun secondo inserimento.','verification_failed',{details:{pendingActivityItem:pending.itemId}});
       if(!this.activityWriteGuard&&this.requireSharedActivityGuard)throw new ImportV2Error('Controllo attività tra postazioni non disponibile. Ricollega la memoria condivisa prima di inserire nuove attività.','verification_failed');

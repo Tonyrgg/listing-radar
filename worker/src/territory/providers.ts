@@ -1,3 +1,4 @@
+import { mergeCadastralOwnerNotes } from "../import-v2/cadastral-owner-notes.js";
 ﻿import { randomUUID } from "node:crypto";
 import type { CrmPersonSnapshot, CrmPropertySnapshot, CrmPropertySummary, ImportV2Plan, SourceProperty } from "../import-v2/model.js";
 import type {ActivityWriteRequest, MergeRequest, OwnershipWrite, OwnershipSyncOptions, TecnocloudV2Port } from "../import-v2/ports.js";
@@ -85,11 +86,12 @@ class VirtualCrmPort implements TecnocloudV2Port {
   async findPropertiesByCadastralIdentity(plan: ImportV2Plan) { return Object.values(this.store.read().virtualCrm).filter(p => simulatedSearchMatch(plan.source.cadastral, p.cadastral)); }
   async createProperty(plan: ImportV2Plan) { return this.updateProperty(randomUUID(), plan); }
   async updateProperty(id: string, plan: ImportV2Plan) {
-    return this.store.change(s => { const p: CrmPropertySnapshot = { id, displayName: plan.source.fullAddress, fullAddress: plan.source.fullAddress, cadastral: plan.source.cadastral, owners: s.virtualCrm[id]?.owners ?? [] }; s.virtualCrm[id] = p; return structuredClone(p); });
+    return this.store.change(s => { const p: CrmPropertySnapshot = { ...s.virtualCrm[id], id, displayName: plan.source.fullAddress, fullAddress: plan.source.fullAddress, cadastral: plan.source.cadastral, owners: s.virtualCrm[id]?.owners ?? [] }; s.virtualCrm[id] = p; return structuredClone(p); });
   }
   async replaceManagedOwnerships(id: string, desired: OwnershipWrite[], options: OwnershipSyncOptions = {}) {
     return this.store.change(s => {
       const p = s.virtualCrm[id]; if (!p) throw new Error("Scheda di prova assente");
+      if (options.cadastralOwnerNotes) p.cadastralNotes = mergeCadastralOwnerNotes(p.cadastralNotes ?? "", options.cadastralOwnerNotes);
       const desiredIds = new Set(desired.map(d => d.personId));
       const preserved = p.owners.filter(owner => !desiredIds.has(owner.personId) && (options.keepUnlistedManagedOwners || !isManagedCrmOwnership(owner)));
       const removedPersonIds = p.owners.filter(owner => !desiredIds.has(owner.personId) && !preserved.includes(owner)).map(owner => owner.personId);
@@ -98,6 +100,7 @@ class VirtualCrmPort implements TecnocloudV2Port {
     });
   }
   async readProperty(id: string) { const p = this.store.read().virtualCrm[id]; if (!p) throw new Error("Scheda di prova assente"); return p; }
+  async readDefaultOwner(id: string) { return this.store.readSelected(s => s.virtualCrm[id]?.owners.find(owner => owner.role === "Proprietario Principale")) ?? null; }
   async readActivityHistory(propertyId:string,clientId:string):Promise<CrmActivityHistory>{
     const state=this.store.read(),records=Object.values(state.virtualActivities??{});
     const rows=records.map(row=>({id:row.id,propertyId:row.propertyId,clientId:row.clientId??state.virtualCrm[row.propertyId]?.owners.find(o=>o.role==='Proprietario Principale')?.personId??null,

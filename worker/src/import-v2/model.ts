@@ -105,6 +105,7 @@ export type CrmOwnershipSnapshot = {
 
 export type CrmPropertySnapshot = CrmPropertySummary & {
   owners: CrmOwnershipSnapshot[];
+  cadastralNotes?: string;
 };
 
 export type PersonResolution = {
@@ -140,6 +141,7 @@ export type ActivityEvidence={
 };
 
 export type ImportV2Checkpoint = {
+  cadastralOwnerNotes?: { primaryTaxCode: string; block: string };
   /** Durable activity boundary: historical Tasks are not proof of this import. */
   activityWrite?: { operationId: string; preparedAt: string; submittedAt: string | null; baselineIds: string[]; legacyUncertain?: boolean;
     clientId?:string;clientTaxCode?:string;activityDay?:string;savedActivityId?:string;saveAcknowledgedAt?:string;sharedClaim?:boolean };

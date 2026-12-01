@@ -544,7 +544,7 @@ export class TerritoryApplication {
         for (let index = run.handled; index < run.itemKeys.length; index++) {
           const key = run.itemKeys[index]!;
           const planned = run.applySources?.[key];
-          if (run.operation === "apply" && planned?.activity.enabled && !run.unitSettings?.[key] && !this.isPaused()) {
+          if (run.operation === "apply" && planned?.activity.enabled && (planned.owners.length === 1 || run.settings?.includeCoOwners === false) && !run.unitSettings?.[key] && !this.isPaused()) {
             const proof = this.store.readProjected(state => state.checkpoints[planned.sourcePropertyId] ? null : dailyClientProof(state, planned, new Date()));
             if (proof) {
               await this.store.change(state => {
@@ -624,7 +624,7 @@ export class TerritoryApplication {
               const engine = new ImportV2Engine(crm, new TerritoryImportStore(this.store, street.id, run.id, state => {
                 this.provider.rememberCloud?.(state);
                 appendUnitEvent(state.units[key]!, [run.id, key, "fresh_comparison"], { kind: "compared", at: assessment.checkedAt, runId: run.id, origin: run.origin, assessment, message: assessment.reason });
-              }), { resolvedActivity: (source, people) => {
+              }), { cadastralNoteOwners: settings.includeCoOwners ? source.owners : [], resolvedActivity: (source, people) => {
                 if (!source.activity.enabled || source.activity.contactMode !== "Contatto diretto") return source.activity;
                 if (!people.some(p => p.matches.some(m => m.phones.some(phone => phone.trim())))) return source.activity;
                 const owners = source.owners.map(owner => {
@@ -642,7 +642,8 @@ export class TerritoryApplication {
               const finalizationStarted = performance.now();
               await this.store.change(s => {
                 const u = s.units[key]!;
-                u.assessment = { ...assessment, kind: outcome.state === "completed" ? "synced" : "review", reason: outcome.failure?.message ?? "Indirizzo, catasto e intestatari riletti e verificati.", candidateId: outcome.crmPropertyId };
+                const noteVerified = s.checkpoints[source.sourcePropertyId]?.cadastralOwnerNotes;
+                u.assessment = { ...assessment, kind: outcome.state === "completed" ? "synced" : "review", reason: outcome.failure?.message ?? (noteVerified ? "Quota del principale e comproprietari in Note catasto riletti e verificati." : "Indirizzo, catasto e intestatari riletti e verificati."), candidateId: outcome.crmPropertyId };
                 if (outcome.state === "completed") {
                   u.crmId = outcome.crmPropertyId; u.importedAt = s.runs.find(r => r.id === run.id)?.imports?.[key]?.at ?? now();
                   if (outcome.crmPropertyId) (s.runs.find(r => r.id === run.id)!.imports ??= {})[key] ??= { at: u.importedAt, crmId: outcome.crmPropertyId };

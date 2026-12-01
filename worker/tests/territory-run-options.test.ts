@@ -137,10 +137,15 @@ describe("Opzioni operative V2, congelate per run", () => {
     await app.start(street.id, "compare", [key]); await app.waitForIdle();
     await app.start(street.id, "apply", [key]); await app.waitForIdle();
     const crmId = store.read().units[key]!.crmId!;
-    expect(store.read().virtualCrm[crmId]!.owners).toHaveLength(2);
+    expect(store.read().virtualCrm[crmId]!.owners).toHaveLength(1);
+    await store.change(s => { s.virtualCrm[crmId]!.owners.push({
+      linkId: "manual-co-owner-link", personId: "existing-co-owner", taxCode: "VRDLGU80A01A662M",
+      sharePercentage: 40, rightType: "Proprietà", role: "Comproprietario",
+    }); });
     await app.start(street.id, "apply", [key], undefined, { includeCoOwners: false }); await app.waitForIdle();
     expect(store.read().runs.at(-1)?.state).toBe("completed");
     expect(store.read().virtualCrm[crmId]!.owners).toHaveLength(2);
+    expect(store.read().virtualCrm[crmId]!.owners.some(owner => owner.linkId === "manual-co-owner-link")).toBe(true);
     expect(effectiveSource(store.read().units[key]!).owners).toHaveLength(2);
     const checkpoint = store.read().checkpoints[effectiveSource(store.read().units[key]!).sourcePropertyId]!;
     expect(Object.keys(checkpoint.people)).toHaveLength(1);

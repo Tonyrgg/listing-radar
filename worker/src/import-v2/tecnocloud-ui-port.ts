@@ -1,3 +1,4 @@
+import { mergeCadastralOwnerNotes } from "./cadastral-owner-notes.js";
 import {crmRecordKind,assertOrdinaryProperty} from "./record-protection.js";
 import type { Locator, Page, Request, Response } from "playwright";
 import { cloudActivityEvidence } from "./activity-evidence.js";
@@ -2250,7 +2251,7 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
     }
   }
 
-  async createProperty(plan: ImportV2Plan, primaryPersonId: string): Promise<CrmPropertySnapshot> {
+  async createProperty(plan: ImportV2Plan, primaryPersonId: string, identityOnly = false): Promise<CrmPropertySnapshot> {
     return this.action("Creazione immobile", async () => {
       if (this.dryRun) {
         const primarySource = plan.source.owners
@@ -2280,6 +2281,7 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
       const id = await this.waitForPropertyRecord();
       await this.openProperty(id);
       await this.syncCadastral(plan);
+      if (identityOnly) return { ...await this.readPropertySummary(id), owners: [] };
       return this.readProperty(id);
     });
   }
@@ -2317,7 +2319,7 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
     return matches.every(Boolean);
   }
 
-  async updateProperty(propertyId: string, plan: ImportV2Plan): Promise<CrmPropertySnapshot> {
+  async updateProperty(propertyId: string, plan: ImportV2Plan, identityOnly = false): Promise<CrmPropertySnapshot> {
     return this.action("Aggiornamento immobile", async () => {
       const summary = await this.readPropertySummary(propertyId);
       this.checkWritableProperty(summary);
@@ -2358,6 +2360,7 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
       }
       await this.openProperty(propertyId);
       const cadastralChanged = await this.syncCadastral(plan);
+      if (identityOnly) return { ...(coreChanged || cadastralChanged ? await this.readPropertySummary(propertyId) : summary), owners: [] };
       if (!coreChanged && !cadastralChanged) return { ...summary, owners: await this.readOwnerships(propertyId) };
       return this.readProperty(propertyId);
     });
@@ -2470,7 +2473,7 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
     return labelled?.[1] ? decimalValue(labelled[1]) : null;
   }
 
-  private async readPrimaryOwnership(propertyId: string): Promise<CrmOwnershipSnapshot | null> {
+  private async readPrimaryOwnership(propertyId: string, quotaReads = 50): Promise<CrmOwnershipSnapshot | null> {
     await this.openProperty(propertyId);
     const labels = this.page.locator("label").filter({ hasText: "Proprietario Predefinito" }).filter({ visible: true });
     const exact: Locator[] = [];
@@ -2509,9 +2512,9 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
       throw new ImportV2Error("Scheda del proprietario principale non verificabile", "verification_failed", { retryable: true });
     }
     let sharePercentage: number | null = null;
-    for (let check = 0; check < 50 && sharePercentage == null; check += 1) {
+    for (let check = 0; check < quotaReads && sharePercentage == null; check += 1) {
       sharePercentage = decimalValue(await this.detailValue("Quota Proprietario"));
-      if (sharePercentage == null) await this.pauseAwareWait(200);
+      if (sharePercentage == null && check + 1 < quotaReads) await this.pauseAwareWait(200);
     }
     const taxCode = await this.readPersonTaxCode(selected.personId);
     return {
@@ -2522,6 +2525,22 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
       rightType: null,
       role: "Proprietario Principale",
     };
+  }
+
+  async readDefaultOwner(propertyId: string): Promise<CrmOwnershipSnapshot | null> {
+    if (this.virtualProperties.has(propertyId)) return this.virtualProperties.get(propertyId)?.owners.find(owner => owner.role === "Proprietario Principale") ?? null;
+    return this.readAction("Rilettura proprietario principale", () => this.readPrimaryOwnership(propertyId, 1));
+  }
+
+  async readPropertyWithDefaultOwner(propertyId: string): Promise<CrmPropertySnapshot> {
+    const simulated = this.virtualProperties.get(propertyId);
+    if (simulated) return structuredClone(simulated);
+    return this.readAction("Verifica quota e note catastali", async () => {
+      const summary = await this.readPropertySummary(propertyId);
+      const cadastralNotes = await this.detailValue("Note Catasto", true);
+      const primary = await this.readPrimaryOwnership(propertyId, 8);
+      return { ...summary, cadastralNotes, owners: primary ? [primary] : [] };
+    });
   }
 
   private async readOwnerships(propertyId: string): Promise<CrmOwnershipSnapshot[]> {
@@ -2544,22 +2563,59 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
   }
 
   /** Restituisce true solo se la scheda e' stata davvero modificata. */
-  private async syncPrimaryOwnership(propertyId: string, desired: OwnershipWrite, current: CrmOwnershipSnapshot | null): Promise<boolean> {
-    if (sameCrmRecordId(current?.personId, desired.personId) && this.sameShare(current?.sharePercentage ?? null, desired.sharePercentage)) return false;
+  private async syncPrimaryOwnership(propertyId: string, desired: OwnershipWrite, current: CrmOwnershipSnapshot | null, note?: string): Promise<boolean> {
+    const ownerChanged = !sameCrmRecordId(current?.personId, desired.personId) || !this.sameShare(current?.sharePercentage ?? null, desired.sharePercentage);
+    if (!ownerChanged && !note) return false;
     await this.openProperty(propertyId);
-    const row = this.page.locator('div.flex:has(label span:text-is("Proprietario Predefinito"))').filter({ visible: true });
-    const edit = row.locator("button.inline-edit-trigger").filter({ visible: true });
-    await (await this.one(edit, "Modifica proprietario principale")).click();
-    const component = this.page.locator('c-lookup:has(label:text-is("Proprietario Predefinito"))').filter({ visible: true });
-    await component.waitFor({ state: "visible", timeout: 10_000 });
-    const lookup = await this.one(component.locator('input[placeholder="Cerca"]').filter({ visible: true }), "Proprietario principale");
-    if (!sameCrmRecordId(current?.personId, desired.personId)) {
-      await this.fillPersonLookup(component, lookup, desired.personId, personLookupTerms(desired.fullName, desired.taxCode), component, 1, "Proprietario principale", desired.phones);
+    const notesEqual = async () => {
+      if (!note) return true;
+      const value = (await this.detailValue("Note Catasto", true)).replace(/\r\n/g, "\n");
+      return mergeCadastralOwnerNotes(value, note) === value;
+    };
+    let notesPending = !await notesEqual();
+    if (!ownerChanged && !notesPending) return false;
+    const noteInput = this.page.getByLabel("Note Catasto", { exact: true }).filter({ visible: true });
+    const fillNotes = async () => {
+      const field = await this.one(noteInput, "Note catasto");
+      const value = mergeCadastralOwnerNotes((await field.inputValue()).replace(/\r\n/g, "\n"), note!);
+      const max = Number(await field.getAttribute("maxlength") ?? "-1");
+      if (max >= 0 && value.length > max) throw new ImportV2Error("Riepilogo troppo lungo per Note catasto: testo esistente conservato", "unsupported_case");
+      await field.fill(value);
+      if ((await field.inputValue()).replace(/\r\n/g, "\n") !== value) {
+        throw new ImportV2Error("Note catasto: il testo completo non è rimasto nel campo", "verification_failed");
+      }
+      notesPending = false;
+    };
+    if (ownerChanged) {
+      const row = this.page.locator('div.flex:has(label span:text-is("Proprietario Predefinito"))').filter({ visible: true });
+      const edit = row.locator("button.inline-edit-trigger").filter({ visible: true });
+      await (await this.one(edit, "Modifica proprietario principale")).click();
+      if (!sameCrmRecordId(current?.personId, desired.personId)) {
+        const component = this.page.locator('c-lookup:has(label:text-is("Proprietario Predefinito"))').filter({ visible: true });
+        const lookup = await this.one(component.locator('input[placeholder="Cerca"]').filter({ visible: true }), "Proprietario principale", 10_000);
+        await this.fillPersonLookup(component, lookup, desired.personId, personLookupTerms(desired.fullName, desired.taxCode), component, 1, "Proprietario principale", desired.phones);
+      }
+      const quota = await this.one(this.page.getByLabel("Quota Proprietario", { exact: true }).filter({ visible: true }), "Quota proprietario");
+      await this.replaceInputValue(quota, formatDecimal(desired.sharePercentage), "Quota proprietario");
+      const internal = this.page.getByLabel("Interno", { exact: true }).filter({ visible: true });
+      if (await internal.count() === 1 && !(await internal.inputValue()).trim()) await internal.fill(".");
+      if (notesPending && await noteInput.count() === 1) await fillNotes();
+      await this.savePrimaryForm(propertyId);
     }
-    const quota = await this.one(this.page.getByLabel("Quota Proprietario", { exact: true }).filter({ visible: true }), "Quota proprietario");
-    await this.replaceInputValue(quota, formatDecimal(desired.sharePercentage), "Quota proprietario");
-    const internal = this.page.getByLabel("Interno", { exact: true }).filter({ visible: true });
-    if (await internal.count() === 1 && !(await internal.inputValue()).trim()) await internal.fill(".");
+    if (notesPending && !(await notesEqual())) {
+      await this.openInlineGroup("Note Catasto");
+      await fillNotes();
+      await this.savePrimaryForm(propertyId);
+    }
+    if (!(await notesEqual())) throw new ImportV2Error("Riepilogo dei comproprietari non confermato in Note catasto", "verification_failed", { retryable: true });
+    const verified = await this.readPrimaryOwnership(propertyId, note ? 8 : undefined);
+    if (!verified || !sameCrmRecordId(verified.personId, desired.personId) || !this.sameShare(verified.sharePercentage, desired.sharePercentage)) {
+      throw new ImportV2Error("Proprietario principale o quota non confermati dalla scheda immobile", "verification_failed", { retryable: true });
+    }
+    return true;
+  }
+
+  private async savePrimaryForm(propertyId: string): Promise<void> {
     const save = await this.one(this.page.getByRole("button", { name: "Salva", exact: true }).filter({ visible: true }), "Salva proprietario principale");
     const saveRequests = this.watchSearchRequests();
     try {
@@ -2580,11 +2636,6 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
     } finally {
       saveRequests.stop();
     }
-    const verified = await this.readPrimaryOwnership(propertyId);
-    if (!verified || !sameCrmRecordId(verified.personId, desired.personId) || !this.sameShare(verified.sharePercentage, desired.sharePercentage)) {
-      throw new ImportV2Error("Proprietario principale o quota non confermati dalla scheda immobile", "verification_failed", { retryable: true });
-    }
-    return true;
   }
 
   private async ownershipRow(propertyId: string, personId: string, requireAction = false): Promise<Locator> {
@@ -2776,6 +2827,7 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
       }
       if (this.dryRun) {
         const property = await this.readProperty(propertyId);
+        if (options.cadastralOwnerNotes) property.cadastralNotes = mergeCadastralOwnerNotes(property.cadastralNotes ?? "", options.cadastralOwnerNotes);
         const protectedOwners = property.owners.filter((owner) => !isManagedCrmOwnership(owner));
         const managedBefore = property.owners.filter(isManagedCrmOwnership);
         const unlisted = managedBefore.filter((owner) => !desired.some((candidate) => sameCrmRecordId(candidate.personId, owner.personId)));
@@ -2791,7 +2843,9 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
         this.virtualProperties.set(propertyId, property);
         return { propertyId, owners: structuredClone(property.owners), removedPersonIds };
       }
-      const before = await this.readOwnerships(propertyId);
+      const notesMode = options.cadastralOwnerNotes !== undefined;
+      const before = notesMode ? [await this.readPrimaryOwnership(propertyId, 1)].filter((owner): owner is CrmOwnershipSnapshot => owner !== null)
+        : await this.readOwnerships(propertyId);
       // I collegamenti privati senza ruolo/diritto restano protetti e fuori
       // dal set gestito: non sono prova sufficiente per cancellare qualcuno,
       // ma non devono neppure bloccare tutta la rifinitura. Se SISTER include
@@ -2817,6 +2871,12 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
       const desiredPrimary = desired.filter((owner) => owner.role === "Proprietario Principale");
       if (desiredPrimary.length !== 1) {
         throw new ImportV2Error("La fonte deve identificare un solo proprietario principale", "invalid_source");
+      }
+      if (notesMode) {
+        const primary = desiredPrimary[0]!;
+        await this.syncPrimaryOwnership(propertyId, primary, currentPrimary, options.cadastralOwnerNotes);
+        const verified = { ...currentPrimary, personId: primary.personId, taxCode: primary.taxCode, sharePercentage: primary.sharePercentage };
+        return { propertyId, owners: [verified], removedPersonIds: [] };
       }
       if (ownershipSyncConfirmed(before, desired, options.keepUnlistedManagedOwners)) {
         return { propertyId, owners: before, removedPersonIds: [] };

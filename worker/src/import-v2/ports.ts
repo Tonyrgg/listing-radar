@@ -1,6 +1,7 @@
 import type {
   CrmPersonSnapshot,
   CrmPropertySnapshot,
+  CrmOwnershipSnapshot,
   CrmPropertySummary,
   ImportV2Checkpoint,
   ImportV2Failure,
@@ -25,6 +26,7 @@ export type OwnershipSyncOptions = {
    * principale: escludere i comproprietari non deve cancellarli.
    */
   keepUnlistedManagedOwners?: boolean;
+  cadastralOwnerNotes?: string;
 };
 
 export type MergeRequest = {
@@ -54,8 +56,10 @@ export interface TecnocloudV2Port {
   mergePeople(request: MergeRequest): Promise<CrmPersonSnapshot>;
   listAllPropertiesForPeople(personIds: string[], plan: ImportV2Plan): Promise<CrmPropertySummary[]>;
   findPropertiesByCadastralIdentity(plan: ImportV2Plan): Promise<CrmPropertySummary[]>;
-  createProperty(plan: ImportV2Plan, primaryPersonId: string): Promise<CrmPropertySnapshot>;
-  updateProperty(propertyId: string, plan: ImportV2Plan): Promise<CrmPropertySnapshot>;
+  createProperty(plan: ImportV2Plan, primaryPersonId: string, identityOnly?: boolean): Promise<CrmPropertySnapshot>;
+  updateProperty(propertyId: string, plan: ImportV2Plan, identityOnly?: boolean): Promise<CrmPropertySnapshot>;
+  readDefaultOwner?(propertyId: string): Promise<CrmOwnershipSnapshot | null>;
+  readPropertyWithDefaultOwner?(propertyId: string): Promise<CrmPropertySnapshot>;
   /** Replaces private full/bare ownerships; corporate and usufruct links survive untouched. */
   replaceManagedOwnerships(propertyId: string, desired: OwnershipWrite[], options?: OwnershipSyncOptions): Promise<CrmOwnershipSnapshotResult>;
   /** Identity-only reread for candidate lookup; final verification still requires readProperty. */

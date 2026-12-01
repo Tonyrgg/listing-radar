@@ -4,7 +4,7 @@ import { ownerListHtml, unitHeadingHtml } from './unit-card.js';
 export const importStageLabels = {
   queued: 'Confronto con Tecnocloud', planned: 'Verifico i proprietari', people_resolved: 'Aggiorno le anagrafiche',
   people_synced: 'Identifico la scheda immobile', property_resolved: 'Salvo i dati immobile',
-  property_synced: 'Collego gli intestatari', ownerships_synced: 'Verifico la scheda salvata',
+  property_synced: 'Salvo la quota e i dati degli intestatari', ownerships_synced: 'Verifico la scheda salvata',
   verified: 'Verifico le attività e completo la lavorazione', activity_synced: 'Registro l’esito dell’attività', completed: 'Lavorazione verificata',
 };
 export function currentImportHtml(item, run, { escape, date }) {

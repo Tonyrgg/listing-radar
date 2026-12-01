@@ -85,12 +85,44 @@ describe('activity-driven queue results',()=>{
   expect(keys.every(key=>Boolean(state.units[key]!.crmId))).toBe(true);
   expect(Object.keys(state.importQueue??{})).toHaveLength(0);
  });
- it('still verifies all co-owner links when an activity is covered',async()=>{
+ it('verifica la quota e le note dei comproprietari anche se l’attività è già coperta',async()=>{
   const{store,app,keys}=await setup();const unit=app.unitDetail(keys[1]!);
-  await app.correct(keys[1]!,{owners:[...unit.source.owners,{...unit.source.owners[0]!,sourcePersonId:'second-owner',taxCode:'VRDLCU82B02A893X',fullName:'Verdi Luca',sharePercentage:30}]},'');
+  const principal=unit.source.owners[0]!;
+  await app.correct(keys[1]!,{owners:[
+   {...principal,sharePercentage:55},
+   {...principal,sourcePersonId:'second-owner',taxCode:'VRDLCU82B02A893X',fullName:'Verdi Luca',sharePercentage:30},
+   {...principal,sourcePersonId:'third-owner',taxCode:'BNCLRA86C03A893V',fullName:'Bianchi Laura',rightType:'Nuda proprietà',sharePercentage:15},
+  ]},'');
   await app.enqueue(keys);await app.startQueue(keys,{activityMode:'plain',includeCoOwners:true});await app.waitForIdle();
-  const state=store.read();expect(state.virtualCrm[state.units[keys[1]!]!.crmId!]!.owners).toHaveLength(2);
+  const state=store.read(), property=state.virtualCrm[state.units[keys[1]!]!.crmId!]!;
+  expect(property.owners).toHaveLength(1);
+  expect(property.owners[0]?.sharePercentage).toBe(55);
+  expect(property.cadastralNotes).toContain('Nome e cognome: Verdi Luca\nCodice fiscale: VRDLCU82B02A893X\nQuota: 30%');
+  expect(property.cadastralNotes).toContain('--------------------\nNome e cognome: Bianchi Laura\nCodice fiscale: BNCLRA86C03A893V\nQuota: 15%\nDiritto: Nuda proprietà');
+  expect(Object.values(state.virtualPeople)).toHaveLength(1);
   expect(Object.values(state.virtualActivities??{})).toHaveLength(1);
+ });
+ it('conserva il principale CRM anche con quota minore e lascia i collegamenti esistenti',async()=>{
+  const {store,app,keys}=await setup(),key=keys[0]!,source=app.unitDetail(key).source;
+  const original=source.owners[0]!;
+  await app.correct(key,{owners:[{...original,sharePercentage:30},{...original,sourcePersonId:'second',taxCode:'VRDLCU82B02A893X',fullName:'Verdi Luca',sharePercentage:70}]},'');
+  await store.change(state=>{
+   state.virtualPeople.principal={id:'principal',fullName:original.fullName,taxCode:original.taxCode,phones:[],emails:[],birthDate:null,birthPlace:null,birthProvince:null,privateNotes:null};
+   state.virtualCrm.existing={id:'existing',displayName:'IM - Via di prova',fullAddress:source.fullAddress,cadastral:source.cadastral,cadastralNotes:'Nota manuale',owners:[
+    {linkId:'default',personId:'principal',taxCode:original.taxCode,sharePercentage:100,rightType:null,role:'Proprietario Principale'},
+    {linkId:'untouched',personId:'manual-link',taxCode:null,sharePercentage:null,rightType:null,role:'Informante'},
+   ]};
+  });
+  await app.enqueue([key]);await app.startQueue([key]);await app.waitForIdle();
+  const result=store.read(),property=result.virtualCrm.existing!;
+  expect(result.runs.at(-1)?.imports?.[key]?.crmId).toBe('existing');
+  expect(property.owners).toEqual(expect.arrayContaining([
+   expect.objectContaining({personId:'principal',role:'Proprietario Principale',sharePercentage:30}),
+   expect.objectContaining({linkId:'untouched'}),
+  ]));
+  expect(property.cadastralNotes).toContain('Nota manuale\n\n[Comproprietari SISTER]');
+  expect(property.cadastralNotes).toContain('Verdi Luca');
+  expect(Object.keys(result.virtualPeople)).toEqual(['principal']);
  });
  it('excludes verified properties from the queue through 30 days even when the month changes',async()=>{
   const{store,app,keys}=await setup();const key=keys[0]!;

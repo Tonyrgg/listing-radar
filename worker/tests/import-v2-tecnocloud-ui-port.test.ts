@@ -1237,6 +1237,55 @@ describe("Tecnocloud UI V2", () => {
     }
   });
 
+  it.each([true, false])("salva quota e Note catasto senza aprire i soggetti collegati (modulo condiviso: %s)", async sharedEditor => {
+    const browser = await chromium.launch({ headless: true, channel: "chrome" });
+    try {
+      const page = await browser.newPage();
+      const field = (label: string, value: string, id = "") => `<div><div><label>${label}</label></div><div class="slds-form-element__static"><span class="slds-grow" id="${id}">${value}</span></div></div>`;
+      let relatedVisits = 0;
+      const block = "[Comproprietari SISTER]\nNome e cognome: Verdi Luca\nCodice fiscale: VRDLCU82B02A893X\nQuota: 30%\nDiritto: Proprietà\n[Fine comproprietari SISTER]";
+      const noteInput = '<label for="note">Note Catasto</label><textarea id="note">Annotazione preesistente</textarea>';
+      await page.route("https://tecnocasa-group.my.site.com/**", route => {
+        const path = new URL(route.request().url()).pathname;
+        if (path.includes("/s/account/owner-linked")) relatedVisits++;
+        if (path.includes("/s/account/")) return route.fulfill({ contentType: "text/html", body: field("Codice Fiscale", "RSSMRA80A01A662A") });
+        return route.fulfill({ contentType: "text/html", body: `
+          <h1>IM - Via Francia 10</h1>
+          <div>Indirizzo Completo Immobile</div>
+          <div class="flex"><label><span>Proprietario Predefinito</span></label>
+            <a href="/CRMImmobiliareLightning/s/account/owner-primary">Mario Rossi</a>
+            <button class="inline-edit-trigger" onclick="editor.hidden=false">Modifica</button>
+          </div>
+          ${field("Quota Proprietario", "", "quotaOutput")}
+          <div>${field("Note Catasto", "Annotazione preesistente", "noteOutput")}
+            ${sharedEditor ? "" : '<button class="inline-edit-trigger" onclick="noteEditor.hidden=false">Modifica note</button>'}
+          </div>
+          ${field("Catasto Foglio", "38")}${field("Catasto Particella", "215")}${field("Catasto Subalterno", "17")}
+          <article><h2>Soggetti collegati (1)</h2><a href="/CRMImmobiliareLightning/s/account/owner-linked">Luca Verdi</a></article>
+          <section id="editor" hidden>
+            <label for="quota">Quota Proprietario</label><input id="quota">
+            ${sharedEditor ? noteInput : ""}
+            <button onclick="quotaOutput.textContent=quota.value; ${sharedEditor ? "noteOutput.textContent=note.value;" : ""} editor.hidden=true; document.body.dataset.saves=Number(document.body.dataset.saves||0)+1">Salva</button>
+          </section>
+          ${sharedEditor ? "" : `<section id="noteEditor" hidden>${noteInput}
+            <button onclick="noteOutput.textContent=note.value; noteEditor.hidden=true; document.body.dataset.saves=Number(document.body.dataset.saves||0)+1">Salva</button>
+          </section>`}` });
+      });
+      await page.goto("https://tecnocasa-group.my.site.com/CRMImmobiliareLightning/s/immobile/property-1");
+      const port = new TecnocloudUiV2Port(page);
+      const desired = [{ personId: "owner-primary", taxCode: "RSSMRA80A01A662A", fullName: "Mario Rossi",
+        phones: [], sharePercentage: 70, role: "Proprietario Principale" as const }];
+      const options = { keepUnlistedManagedOwners: true, cadastralOwnerNotes: block };
+      await port.replaceManagedOwnerships("property-1", desired, options);
+      await port.replaceManagedOwnerships("property-1", desired, options);
+      const confirmed = await port.readPropertyWithDefaultOwner("property-1");
+      expect(confirmed.owners[0]?.sharePercentage).toBe(70);
+      expect(confirmed.cadastralNotes).toBe("Annotazione preesistente\n\n" + block);
+      expect(await page.locator("body").getAttribute("data-saves")).toBe(sharedEditor ? "1" : "2");
+      expect(relatedVisits).toBe(0);
+    } finally { await browser.close(); }
+  }, 30_000);
+
   it("rilegge proprietario principale e comproprietario dai due blocchi distinti di Tecnocloud", async () => {
     const browser = await chromium.launch({ headless: true, channel: "chrome" });
     try {
