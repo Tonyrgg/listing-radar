@@ -90,7 +90,9 @@ describe('activity-driven queue results',()=>{
   const principal=unit.source.owners[0]!;
   await app.correct(keys[1]!,{owners:[
    {...principal,sharePercentage:55},
-   {...principal,sourcePersonId:'second-owner',taxCode:'VRDLCU82B02A893X',fullName:'Verdi Luca',sharePercentage:30},
+   {...principal,sourcePersonId:'second-owner',taxCode:'VRDLCU82B02A893X',fullName:'Verdi Luca',sharePercentage:30,
+    birthDate:'1982-02-02',birthPlace:'Bitonto',birthProvince:'BA',
+    contacts:{phones:['+39 333 1234567','3331234567','0801112222'],emails:['Luca@example.test','luca@example.test','altro@example.test','terzo@example.test']}},
    {...principal,sourcePersonId:'third-owner',taxCode:'BNCLRA86C03A893V',fullName:'Bianchi Laura',rightType:'Nuda proprietà',sharePercentage:15},
   ]},'');
   await app.enqueue(keys);await app.startQueue(keys,{activityMode:'plain',includeCoOwners:true});await app.waitForIdle();
@@ -98,6 +100,8 @@ describe('activity-driven queue results',()=>{
   expect(property.owners).toHaveLength(1);
   expect(property.owners[0]?.sharePercentage).toBe(55);
   expect(property.cadastralNotes).toContain('Nome e cognome: Verdi Luca\nCodice fiscale: VRDLCU82B02A893X\nQuota: 30%');
+  expect(property.cadastralNotes).toContain('Nome: Luca · Cognome: Verdi\nData di nascita: 02/02/1982\nLuogo di nascita: Bitonto\nProvincia di nascita: BA');
+  expect(property.cadastralNotes).toContain('Telefoni: 3331234567 · 0801112222\nEmail: luca@example.test · altro@example.test · terzo@example.test\n--------------------');
   expect(property.cadastralNotes).toContain('--------------------\nNome e cognome: Bianchi Laura\nCodice fiscale: BNCLRA86C03A893V\nQuota: 15%\nDiritto: Nuda proprietà');
   expect(Object.values(state.virtualPeople)).toHaveLength(1);
   expect(Object.values(state.virtualActivities??{})).toHaveLength(1);

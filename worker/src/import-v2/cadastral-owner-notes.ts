@@ -1,12 +1,12 @@
 import { ImportV2Error } from "./errors.js";
-import { canonicalTaxCode } from "./identity.js";
+import { canonicalEmail, canonicalPhone, canonicalTaxCode, splitSourcePersonName } from "./identity.js";
 import type { SourceOwner } from "./model.js";
 import { parseShare } from "../core/normalize.js";
 
 const start = "[Comproprietari SISTER]";
 const end = "[Fine comproprietari SISTER]";
 const percentage = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 6, useGrouping: false });
-const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+const oneLine = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
 const showShare = (share: number | null) => share == null || !Number.isFinite(share) ? "Non rilevata" : percentage.format(share) + "%";
 
 export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: string): string | null {
@@ -22,8 +22,8 @@ export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: strin
   if (!groups.size) return null;
   const paragraphs = [...groups.values()].map(group => {
     const owner = group[0]!;
-    const name = oneLine(owner.fullName) || "Non rilevato";
-    const taxCode = canonicalTaxCode(owner.taxCode) || "Non rilevato";
+    const names = [...new Set(group.map(row => oneLine(row.fullName)).filter(Boolean))];
+    const taxCode = canonicalTaxCode(owner.taxCode);
     const rights = [...new Set(group.flatMap(row => {
       if (row.ownershipParts?.length) return row.ownershipParts.map(part => {
         const share = parseShare(part.shareOriginal);
@@ -33,10 +33,30 @@ export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: strin
       });
       return [`${oneLine(row.rightType) || "Non rilevato"} · ${showShare(row.sharePercentage)}`];
     }))];
-    const lines = [`Nome e cognome: ${name}`, `Codice fiscale: ${taxCode}`];
+    const lines = [`Nome e cognome: ${names.join(" · ") || "Non rilevato"}`, `Codice fiscale: ${taxCode || "Non rilevato"}`];
     if (group.length === 1) lines.push(`Quota: ${showShare(owner.sharePercentage)}`);
     if (group.length === 1 && !owner.ownershipParts?.length) lines.push("Diritto: " + (oneLine(owner.rightType) || "Non rilevato"));
     else lines.push("Diritti e quote:", ...rights);
+    if (names.length === 1) {
+      try {
+        const { firstName, lastName } = splitSourcePersonName(names[0]!, taxCode);
+        lines.push(`Nome: ${firstName} · Cognome: ${lastName}`);
+      } catch (error) {
+        // The acquired full name remains available when the fiscal code does not prove a split.
+        if (!(error instanceof ImportV2Error) || error.kind !== "invalid_source") throw error;
+      }
+    }
+    const optionalFields: Array<[string, string[]]> = [
+      ["Data di nascita", group.map(row => oneLine(row.birthDate).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1"))],
+      ["Luogo di nascita", group.map(row => oneLine(row.birthPlace))],
+      ["Provincia di nascita", group.map(row => oneLine(row.birthProvince).toUpperCase())],
+      ["Telefoni", group.flatMap(row => (row.contacts?.phones ?? []).map(canonicalPhone))],
+      ["Email", group.flatMap(row => (row.contacts?.emails ?? []).map(canonicalEmail))],
+    ];
+    for (const [label, values] of optionalFields) {
+      const distinct = [...new Set(values.filter(Boolean))];
+      if (distinct.length) lines.push(`${label}: ${distinct.join(" · ")}`);
+    }
     return lines.join("\n");
   });
   return [start, paragraphs.join("\n--------------------\n"), end].join("\n");
