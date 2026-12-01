@@ -221,7 +221,7 @@ async function refreshPrivateReadModel(db: SupabaseClient, assertOwnership: () =
   let detail = "refresh concorrente o in attesa";
   // A concurrent refresh commonly takes longer than one cron interval. Wait
   // for the revision this run wrote, even if other collectors advance it again.
-  const deadline = Date.now() + 180_000;
+  const deadline = Date.now() + 300_000;
   let nextAttempt = 0;
   while (Date.now() < deadline) {
     assertOwnership();
