@@ -64,3 +64,20 @@ it('accepts a verified new publisher reference as provisional and does not bypas
  expect(await repo.persistObservation('agency','run',value)).toMatchObject({deferred:true,createdProperty:false});
  expect(rpc).toHaveBeenCalledOnce();
 });
+
+it('recognizes the HTTP 200 browser interstitial as limited access',()=>{
+ const result=parseMomentoInventoryHtml('<title>Verifica browser</title>');
+ expect(result.items).toHaveLength(0);
+ expect(result.complete).toBe(false);
+ expect(result.diagnostics.reasons).toContain('publisher_access_challenge');
+});
+
+it('keeps the same listing version for decimal-only changes and saves a changed civic number',()=>{
+ const original=listing();
+ const withPin=rehashNormalizedListing(original,l=>({...l,location:{...l.location,latitude:41.10844,longitude:16.691429}}));
+ const moved=rehashNormalizedListing(withPin,l=>({...l,location:{...l.location,latitude:41.108442,longitude:16.691431}}));
+ expect(moved.contentHash).toBe(withPin.contentHash);
+ expect(moved.location.latitude).toBe(41.108442);
+ const withCivic=rehashNormalizedListing(moved,l=>({...l,location:{...l.location,streetNumber:'29'}}));
+ expect(withCivic.contentHash).not.toBe(moved.contentHash);
+});

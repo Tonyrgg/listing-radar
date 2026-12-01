@@ -16,6 +16,7 @@ import {PropertyNews} from '@/components/property-news';
 import { intelligenceSort } from "@/lib/property-lifecycle/read-models/intelligence-sorting";
 import { RadarFilterPanel } from "@/components/radar-filter-panel";
 import {readPropertyThumbnails} from '@/lib/lifecycle-photos';
+import {WorkspaceFeed} from "@/components/workspace-updates";
 
 export const metadata:Metadata={title:"Intelligence"};
 const filterKeys=["zona_lavoro","q","esito","agenzia","localita","zona","stato","giorni","punteggio","ribasso","tipo","prezzo_min","prezzo_max","mq_min","mq_max","ribassato","fonte","atti","civico","via","coordinate","precisione"];
@@ -25,6 +26,7 @@ export default async function IntelligencePage({searchParams}:{searchParams:Prom
   await connection();
   const params=await searchParams;
   const value=(key:string)=>typeof params[key]==="string"?params[key] as string:"";
+  if(value('vista')==='nuove')return <div className="lr-radar-desk"><PageHeader title="Nuove" description="Annunci e notizie da leggere, con accesso diretto alla scheda." actions={<SourceStatusDialog/>}/><IntelligenceNavigation view="nuove"/><WorkspaceFeed/></div>;
   if(value('vista')==='notizie')return <div className="lr-radar-desk lr-news-desk"><PageHeader title="Situazioni dal territorio" description="Fatti, luoghi e documenti da verificare." actions={<SourceStatusDialog/>}/><IntelligenceNavigation view="notizie"/><PropertyNews params={params} now={await readNow()}/></div>;
   const requested=value("vista"),view:IntelligenceView=INTELLIGENCE_VIEWS.includes(requested as IntelligenceView)?requested as IntelligenceView:"mercato";
   const defaultOnline = view === "mercato" && !value("esito");

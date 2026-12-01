@@ -3,6 +3,7 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { canonicalBuildingAddress } from "@/lib/property-lifecycle/buildings/address";
 import {
   hashValue,
+  locationForChangeDetection,
   type GeographyScope,
 } from "@/lib/property-lifecycle/contracts/normalized-listing";
 import { resolveMonitoredGeography } from "@/lib/property-lifecycle/geography/scope";
@@ -228,10 +229,6 @@ function privateState(
     lastAvailability === false
     ? "REMOVED"
     : "ACTIVE";
-}
-
-function sameInstant(left: string, right: string): boolean {
-  return new Date(left).getTime() === new Date(right).getTime();
 }
 
 export class PrivateRadarBridge {
@@ -893,10 +890,6 @@ export class PrivateRadarBridge {
         listing,
         availability.get(listing.id) ?? null,
       );
-      const { locationId, buildingId } = await this.upsertLocation(
-        listing,
-        location,
-      );
       let existingQuery = this.db.from("private_publications")
         .select("id,property_id,state,identity_score,content_hash,last_seen_at,metadata,first_public_evidence_at");
       existingQuery = listing.direct
@@ -931,6 +924,7 @@ export class PrivateRadarBridge {
         listing.description,
         listing.seller_name,
       );
+      const verification = (listing.verification ?? existing?.metadata?.verification) as PrivateRadarObservation["verification"];
       const contentHash = hashValue({
         source: listing.source,
         sourceListingId: listing.source_listing_id,
@@ -942,18 +936,23 @@ export class PrivateRadarBridge {
         sqm: listing.sqm,
         rooms: listing.rooms,
         floor: listing.floor,
-        location,
+        location: locationForChangeDetection(location),
+        sellerType: listing.seller_type ?? "private",
+        imageUrls: listing.image_urls ?? [],
+        verification: verification ? {
+          method: verification.method,
+          sourceUrl: verification.sourceUrl,
+          note: verification.note,
+        } : null,
         marketAgeEvidence:marketStart(listing),
         sellerClassificationConfidence:
           listing.seller_classification_confidence,
       });
 
       if (existing) {
-        const changed =
-          existing.content_hash !== contentHash ||
-          existing.state !== state ||
-          !sameInstant(existing.last_seen_at, listing.last_seen_at);
+        const changed = existing.content_hash !== contentHash || existing.state !== state;
         if (changed) {
+          const { locationId, buildingId } = await this.upsertLocation(listing, location);
           const { error } = await this.db
             .from("private_publications")
             .update({
@@ -996,6 +995,16 @@ export class PrivateRadarBridge {
           });
         } else {
           result.unchangedPublications += 1;
+          if (Date.parse(listing.last_seen_at) > Date.parse(existing.last_seen_at)) {
+            const { error } = await this.db.from("private_publications").update({ last_seen_at: listing.last_seen_at })
+              .eq("id", existing.id).lt("last_seen_at", listing.last_seen_at);
+            throwIfError(error);
+            if (state === "ACTIVE") {
+              const { error: propertyError } = await this.db.from("properties").update({ last_seen_at: listing.last_seen_at })
+                .eq("id", existing.property_id).lt("last_seen_at", listing.last_seen_at);
+              throwIfError(propertyError);
+            }
+          }
         }
         if (existing.state === "ACTIVE" && state === "REMOVED") {
           if (
@@ -1053,6 +1062,7 @@ export class PrivateRadarBridge {
         continue;
       }
 
+      const { locationId, buildingId } = await this.upsertLocation(listing, location);
       const privateObservation = observation(listing, location);
       const decision = decidePropertyIdentity(
         privateObservation,

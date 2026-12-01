@@ -172,6 +172,11 @@ export function stableJson(value: unknown): string {
 export function hashValue(value: unknown): string {
   return createHash("sha256").update(stableJson(value)).digest("hex");
 }
+/** Position is evidence. Decimal movement alone is not a new listing version. */
+export function locationForChangeDetection<T extends { latitude: number | null; longitude: number | null }>(location: T) {
+  const { latitude, longitude, ...fields } = location;
+  return { ...fields, hasCoordinates: latitude !== null && longitude !== null };
+}
 
 export function finalizeNormalizedListing(input: ListingWithoutHash): NormalizedListingV2 {
   const publicationClaim = input.marketStart.evidence.find((claim) =>
@@ -213,7 +218,15 @@ export function finalizeNormalizedListing(input: ListingWithoutHash): Normalized
     ...input,
     // Optional evidence fields absent on historical observations must not change their hash merely to null.
     source: { ...input.source, soldAt: input.source.soldAt ?? undefined },
-    location: { ...input.location, zoneName: input.location.zoneName ?? undefined },
+    location: locationForChangeDetection({ ...input.location, zoneName: input.location.zoneName ?? undefined }),
+    provenance: {
+      ...input.provenance,
+      publishedMapPin: input.provenance.publishedMapPin ? true : input.provenance.publishedMapPin,
+      publicLocationEvidence: Array.isArray(input.provenance.publicLocationEvidence)
+        ? input.provenance.publicLocationEvidence.filter(claim =>
+          !["PROPERTY_JSONLD_GEO", "PUBLISHED_MAP_FRAME", "ADAPTER_PUBLISHED_COORDINATES"].includes(claim?.method))
+        : input.provenance.publicLocationEvidence,
+    },
     observedAt: undefined,
     response: {
       ...input.response,

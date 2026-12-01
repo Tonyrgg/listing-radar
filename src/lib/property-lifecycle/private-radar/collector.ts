@@ -4,6 +4,7 @@ import { PropertyLifecycleRepository } from "../persistence/repository";
 import { BrowserFallbackHttpClient } from "@/lib/http/browser-fallback";
 import { subitoRecords, subitoCapture, subitoId } from "../adapters/subito-publisher";
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { load } from "cheerio";
@@ -14,11 +15,11 @@ import { resolveMonitoredGeography } from "@/lib/property-lifecycle/geography/sc
 import { PrivateRadarBridge, type PrivateRadarObservation } from "./bridge";
 
 export const PRIVATE_PORTALS = {
-  idealista: { url: "https://www.idealista.it/vendita-case/bitonto-bari/", id: /\/immobile\/(\d+)\/?$/ },
-  immobiliare: { url: "https://www.immobiliare.it/vendita-case/bitonto/", id: /\/annunci\/(\d+)\/?$/ },
-  casa: { url: "https://www.casa.it/vendita/residenziale/bitonto/", id: /\/immobili\/(\d+)\/?$/ },
-  subito: { url: "https://www.subito.it/annunci-puglia/vendita/immobili/bari/bitonto/", id: /-(\d+)\.htm$/ },
-  casadaprivato: { url: "https://www.casadaprivato.it/annunci-vendita/immobili/bari-bitonto", id: /-(\d+)\/?$/ },
+  idealista: { url: "https://www.idealista.it/vendita-case/bitonto-bari/con-aste_no/?ordine=da-privati-asc", id: /\/immobile\/(\d+)\/?$/ },
+  immobiliare: { url: "https://www.immobiliare.it/vendita-case/bitonto/da-privati/?noAste=1", id: /\/annunci\/(\d+)\/?$/ },
+  casa: { url: "https://www.casa.it/srp/?tr=vendita&propertyTypeGroup=casa&q=c393e4d5&publisher=privati&isAuction=false&sortType=date-desc", id: /\/immobili\/(\d+)\/?$/ },
+  subito: { url: "https://www.subito.it/annunci-puglia/vendita/immobili/bari/bitonto/?advt=0%2C2", id: /-(\d+)\.htm$/ },
+  casadaprivato: { url: "https://www.casadaprivato.it/annunci-vendita/immobili/bari-bitonto?sort=data-desc", id: /-(\d+)\/?$/ },
 } as const;
 export type PrivatePortal = keyof typeof PRIVATE_PORTALS;
 export interface PortalDiscovery { urls: string[]; next: string | null; records: number; }
@@ -37,9 +38,18 @@ export function discoverPrivateUrls(html: string, pageUrl: string, source: Priva
   const href = $("link[rel='next'], a[rel='next'], a[aria-label='Successiva'], a[aria-label='Pagina successiva'], a[title='Successiva']").first().attr("href");
   let next: string | null = null;
   if (href) {
-    const url = new URL(href, pageUrl), root = new URL(profile.url);
-    // Pagination must stay in the selected municipality and search category.
-    if (url.origin === origin && (url.pathname.startsWith(root.pathname) || url.pathname === root.pathname.replace(/\/$/, ""))) next = url.href;
+    try {
+      const url = new URL(href, pageUrl), root = new URL(profile.url);
+      const samePath = url.pathname === root.pathname.replace(/\/$/, "") ||
+        url.pathname.startsWith(root.pathname.endsWith("/") ? root.pathname : root.pathname + "/");
+      const scoped = [...root.searchParams].every(([key, value]) =>
+        !url.searchParams.has(key) || url.searchParams.getAll(key).every(candidate => candidate === value));
+      if (url.origin === origin && samePath && scoped) {
+        for (const [key, value] of root.searchParams) url.searchParams.set(key, value);
+        url.hash = "";
+        next = url.href;
+      }
+    } catch { /* malformed pagination link */ }
   }
   const records = urls.size;
   if (source === "subito") {
@@ -201,9 +211,24 @@ async function collect(db: SupabaseClient, assertOwnership: () => void): Promise
     check(health.error);
   }
   assertOwnership();
-  const refreshed = await db.rpc("refresh_radar_read_model");
-  check(refreshed.error);
-  if (refreshed.data !== true) throw new Error("Letture conservate, aggiornamento del registro Radar da riprovare");
+  await refreshPrivateReadModel(db, assertOwnership);
+}
+
+async function refreshPrivateReadModel(db: SupabaseClient, assertOwnership: () => void) {
+  const initial = await db.from("radar_read_model_state").select("source_revision").single();
+  check(initial.error);
+  const target = Number(initial.data?.source_revision);
+  let detail = "refresh concorrente o in attesa";
+  for (const wait of [0, 2500, 7000]) {
+    if (wait) await delay(wait);
+    assertOwnership();
+    const refreshed = await db.rpc("refresh_radar_read_model");
+    if (!refreshed.error && refreshed.data === true) return;
+    const state = await db.from("radar_read_model_state").select("refreshed_revision,last_error").single();
+    if (!state.error && Number.isFinite(target) && Number(state.data?.refreshed_revision) >= target) return;
+    detail = state.data?.last_error ?? refreshed.error?.code ?? detail;
+  }
+  throw new Error(`Letture conservate, aggiornamento del registro Radar non confermato (${detail})`);
 }
 
 export async function collectPrivateRadar(db: SupabaseClient, assertJobOwnership = () => {}): Promise<void> {

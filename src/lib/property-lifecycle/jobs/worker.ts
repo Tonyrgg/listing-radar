@@ -30,6 +30,10 @@ export type LifecycleAssetProcessor = (
   jobType: LifecycleJobType,
 ) => Promise<AssetProcessingResult>;
 
+export class AgencySourceUnavailable extends Error {
+  constructor(message: string, readonly retryAfterMs = 3_600_000) { super(message); }
+}
+
 export interface WorkerDependencies {
   db: SupabaseClient;
   queue?: LifecycleJobQueue;
@@ -163,14 +167,15 @@ async function executeAgencySync(
   });
   console.info(JSON.stringify({action:'agency-sync',agencyId:job.agency_id,...outcome}));
   writeAgencyRunReport(agency.adapter_key, outcome);
-  if(outcome.healthState==='FAILED') {
-    const error = new Error(`Agency ${agency.adapter_key} source sync failed (${outcome.sourceReasons?.join(', ') || 'unavailable'}); previous observations preserved`);
+  const accessChallenge=outcome.sourceReasons?.includes('publisher_access_challenge')&&outcome.counts.discoveredCount===0;
+  if(outcome.healthState==='FAILED' || accessChallenge) {
+    const message = `Agency ${agency.adapter_key} source sync failed (${outcome.sourceReasons?.join(', ') || 'unavailable'}); previous observations preserved`;
     // An access denial is not helped by hammering the same host again in this drain.
     // Keep the failure visible and retry later; never reinterpret it as an empty inventory.
     const primaryStatus=outcome.sourceReasons?.map(reason=>reason.match(/^primary_http_status:(\d{3})$/)?.[1]).find(Boolean);
     const status=Number(primaryStatus??outcome.responseStatus??0);
-    Object.assign(error, {retryAfterMs: [401,403].includes(status) ? 3_600_000 : 300_000});
-    throw error;
+    if (accessChallenge || [401,403,429].includes(status)) throw new AgencySourceUnavailable(message);
+    throw Object.assign(new Error(message), {retryAfterMs:300_000});
   }
 }
 

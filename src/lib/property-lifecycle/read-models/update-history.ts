@@ -14,7 +14,7 @@ export function compareSavedReadings(before:unknown,after:unknown,at:string,url:
  for(const field of ['latitude','longitude','street_number','address'] as const){
   if(a[field]!==null&&b[field]===null)b[field]='Assente nell’ultima lettura; dato storico conservato';
  }
- return Object.entries(a).flatMap(([field,value])=>(field==='address'&&typeof value==='string'&&typeof b.address==='string'?value.toLocaleLowerCase('it').replace(/\s+/g,' ').trim()!==b.address.toLocaleLowerCase('it').replace(/\s+/g,' ').trim():value!==b[field as keyof typeof b])?[{field,label:labels[field]!,before:value,after:b[field as keyof typeof b],at,sourceUrl:url,basis:'saved_readings'}]:[]);
+ return Object.entries(a).filter(([field])=>field!=='latitude'&&field!=='longitude').flatMap(([field,value])=>(field==='address'&&typeof value==='string'&&typeof b.address==='string'?value.toLocaleLowerCase('it').replace(/\s+/g,' ').trim()!==b.address.toLocaleLowerCase('it').replace(/\s+/g,' ').trim():value!==b[field as keyof typeof b])?[{field,label:labels[field]!,before:value,after:b[field as keyof typeof b],at,sourceUrl:url,basis:'saved_readings'}]:[]);
 }
 export async function readPropertyUpdateHistory(db:SupabaseClient,id:string,since:string):Promise<HistoricalUpdate[]>{
  if(!Number.isFinite(Date.parse(since)))return [];

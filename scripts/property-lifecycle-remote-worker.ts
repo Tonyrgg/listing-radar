@@ -1,11 +1,12 @@
 import { closeSourceBrowser } from "../src/lib/http/browser-fallback";
 import { closeSoldTextWorker } from "../src/lib/property-lifecycle/assets/sold-text";
 import { randomUUID } from "node:crypto";
+import { appendFile } from "node:fs/promises";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
 import { LifecycleJobQueue, type LifecycleJobType } from "../src/lib/property-lifecycle/jobs/queue";
-import { runLifecycleWorkerOnce } from "../src/lib/property-lifecycle/jobs/worker";
+import { AgencySourceUnavailable, runLifecycleWorkerOnce } from "../src/lib/property-lifecycle/jobs/worker";
 import { enqueueDueKnownMarketVerifiers } from "../src/lib/property-lifecycle/external/scheduling";
 
 /**
@@ -122,11 +123,17 @@ async function drain(db: SupabaseClient): Promise<void> {
   let executed = 0;
   let failed = 0;
   let deferred = 0;
-  while (executed+failed+deferred < maxJobs && Date.now() < deadline) {
+  const unavailable: string[] = [];
+  while (executed+failed+deferred+unavailable.length < maxJobs && Date.now() < deadline) {
     let didWork: boolean | "DEFERRED";
     try {
       didWork = await runLifecycleWorkerOnce(workerId, { db });
     } catch (error) {
+      if (error instanceof AgencySourceUnavailable) {
+        unavailable.push(error.message);
+        console.warn(`::warning::${error.message}`);
+        continue;
+      }
       // The queue already recorded the retry/dead-letter transition for this job.
       failed += 1;
       console.error(`[drain] job fallito: ${error instanceof Error ? error.message : String(error)}`);
@@ -138,9 +145,11 @@ async function drain(db: SupabaseClient): Promise<void> {
     console.error(`[drain] job ${executed} completato`);
   }
   console.info(
-    JSON.stringify({ action: "drain", workerId, executed, failed, deferred, exhausted: executed+failed+deferred >= maxJobs }),
+    JSON.stringify({ action: "drain", workerId, executed, failed, deferred, unavailable: unavailable.length, exhausted: executed+failed+deferred+unavailable.length >= maxJobs }),
   );
-  if(failed>0)process.exitCode=1;
+  if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
+    `## Ciclo di raccolta\n\n- Job completati: ${executed}\n- Errori operativi: ${failed}\n- Job rinviati: ${deferred}\n- Fonti con accesso limitato: ${unavailable.length}\n${unavailable.map(message=>"- "+message).join("\n")}\n`);
+  if(failed>0 || (!executed&&unavailable.length>0))process.exitCode=1;
 }
 
 async function main(): Promise<void> {

@@ -20,7 +20,7 @@ export async function PropertyNews({ params, now }: {
     }
     const candidates=await readNewsCandidates(getSupabaseServiceClient(),now).catch(()=>null);
     const filtered=(candidates??[]).filter(c=>c.utility!=="ARCHIVE_ONLY").filter(c=>(!v('q')||`${c.title} ${c.anchor.street??''} ${c.anchor.area_name??''}`.toLocaleLowerCase('it').includes(v('q').toLocaleLowerCase('it')))&&(!v('edificio')||c.anchor.building_id===v('edificio')));
-    return <section className="lr-news-workspace"><p className="lr-news-intro">Tutte le notizie disponibili, con data e provenienza. <Link href="?vista=notizie&periodo=all">Archivio storico</Link></p>{!candidates?<p role="alert">Notizie temporaneamente non disponibili.</p>:<><Meta>{filtered.length} notizie</Meta><div className="lr-news-list">{filtered.map(c=><article key={c.id} className="lr-news-entry" data-category={c.group}><NewsNotice id={c.id}/><NewsCardContent candidate={c}/></article>)}</div>{!filtered.length?<p>Nessuna notizia disponibile.</p>:null}</>}</section>;
+    return <section className="lr-news-workspace"><p className="lr-news-intro">Tutte le notizie disponibili, con data e provenienza. <Link href="?vista=notizie&periodo=all">Archivio storico</Link></p>{!candidates?<p role="alert">Notizie temporaneamente non disponibili.</p>:<><Meta>{filtered.length} notizie</Meta><div className="lr-news-list">{filtered.map(c=><article key={c.id} id={`notizia-${c.id}`} className="lr-news-entry" data-category={c.group}><NewsNotice id={c.id}/><NewsCardContent candidate={c}/></article>)}</div>{!filtered.length?<p>Nessuna notizia disponibile.</p>:null}</>}</section>;
 }
 
 function Pagination({ page, count, url }: {

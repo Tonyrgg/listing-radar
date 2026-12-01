@@ -1,4 +1,4 @@
-import {previousReceipt,versionHash,updateRecap,type UpdateRecap} from '@/lib/workspace-update-model';
+import {previousReceipt,versionHash,versionFields,updateRecap,type UpdateRecap,type WorkspaceFeedItem} from '@/lib/workspace-update-model';
 import {NextResponse} from 'next/server';
 import {z} from 'zod';
 import {getSupabaseServiceClient} from '@/lib/supabase/service';
@@ -23,7 +23,15 @@ export async function GET(){try{
    notices[tab]![id]=previous?'updated':'new';if(recap)updates[tab]![id]=recap;
   }
  }}
- return NextResponse.json({notices,updates,favorites:prefs.filter(r=>r.key.startsWith(`workspace:${owner}:favorite:`)&&r.value===true).map(r=>r.key.split(':').at(-1))},{headers:{'Cache-Control':'private, no-store'}});
+ const feed=new Map<string,WorkspaceFeedItem>();
+ for(const tab of ['privati','usciti','opportunita','mercato','notizie']) for(const [id,kind] of Object.entries(notices[tab]??{})){
+  const key=(tab==='notizie'?'news:':'property:')+id, existing=feed.get(key);
+  if(existing&&(existing.notice==='new'||kind!=='new'))continue;
+  const version=snapshot[tab]![id]!,fields=versionFields(version),recap=updates[tab]?.[id];
+  feed.set(key,{id,tab,notice:kind==='new'?'new':'updated',title:typeof fields?.address==='string'&&fields.address.trim()?fields.address:tab==='notizie'?'Notizia':'Immobile',
+   agency:typeof fields?.agency_name==='string'?fields.agency_name:null,at:typeof version==='object'?version.at??null:null,changes:recap?.changes.map(change=>change.label)??[],hash:versionHash(version)});
+ }
+ return NextResponse.json({notices,updates,feed:[...feed.values()].sort((a,b)=>(b.at??'').localeCompare(a.at??'')||a.title.localeCompare(b.title,'it')),favorites:prefs.filter(r=>r.key.startsWith(`workspace:${owner}:favorite:`)&&r.value===true).map(r=>r.key.split(':').at(-1))},{headers:{'Cache-Control':'private, no-store'}});
 }catch{return NextResponse.json({error:'Avvisi temporaneamente non disponibili'},{status:503});}}
 export async function POST(request:Request){try{
  const owner=await workspaceOwner();if(!owner)return NextResponse.json({error:'Accesso richiesto'},{status:401});

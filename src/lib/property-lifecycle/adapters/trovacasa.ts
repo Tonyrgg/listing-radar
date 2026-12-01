@@ -74,6 +74,10 @@ function galleryImageIds(
   return [...new Set(ids)];
 }
 
+export function isTrovaCasaAccessChallenge(title: string): boolean {
+  return /^\s*verifica browser\s*$/i.test(title);
+}
+
 export function parseTrovaCasaInventoryHtml(
   html: string,
   profile: TrovaCasaAgencyProfile,
@@ -163,7 +167,7 @@ export function parseTrovaCasaInventoryHtml(
     pagesVisited: Object.values(requiredMarkers).every(Boolean) ? 1 : 0,
     expectedPages: nextUrl ? 2 : 1,
     requiredMarkers,
-    reasons: [],
+    reasons: isTrovaCasaAccessChallenge($("title").text()) ? ["publisher_access_challenge"] : [],
   };
   const health = classifyInventoryHealth(diagnostics);
 

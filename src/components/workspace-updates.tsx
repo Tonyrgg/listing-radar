@@ -4,10 +4,10 @@ import {useRouter} from "next/navigation";
 import Link from 'next/link';
 import {Bell,Star,Check} from 'lucide-react';
 import type {HistoricalUpdate} from '@/lib/property-lifecycle/read-models/update-history';
-import type {UpdateRecap} from '@/lib/workspace-update-model';
+import type {UpdateRecap,WorkspaceFeedItem} from '@/lib/workspace-update-model';
 import {formatCurrency,formatDate,formatNumber} from '@/lib/formatting';
 import {EXIT_LABELS} from '@/lib/property-lifecycle/read-models/intelligence';
-type State={updates?:Record<string,Record<string,UpdateRecap>>;notices:Record<string,Record<string,string>>;favorites:string[]};
+type State={feed?:WorkspaceFeedItem[];updates?:Record<string,Record<string,UpdateRecap>>;notices:Record<string,Record<string,string>>;favorites:string[]};
 const Context=createContext<{state:State;save:(body:unknown)=>Promise<void>;error:string}|null>(null);
 export function WorkspaceUpdates({children}:{children:ReactNode}){
  const router=useRouter(),requestSequence=useRef(0);
@@ -17,8 +17,37 @@ export function WorkspaceUpdates({children}:{children:ReactNode}){
  async function save(body:unknown){try{const r=await fetch('/api/workspace-state',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok){await refresh();setError(r.status===409?'Sono disponibili nuove modifiche: controlla il riepilogo e riprova.':'Modifica non salvata. Riprova.');return;}await refresh();if((body as {action:string}).action==="favorite")router.refresh();}catch{setError('Modifica non salvata. Riprova.');}}
  return <Context.Provider value={{state,save,error}}>{children}</Context.Provider>;
 }
-export function TabNotice({tab}:{tab:string}){const c=useContext(Context),n=Object.keys(c?.state.notices[tab]??{}).length;return n?<span className="lr-notice-count" title={`${n} record nuovi o aggiornati da leggere`}>{n}</span>:null;}
-export function NotificationBell(){const c=useContext(Context);if(!c)return null;const labels:Record<string,string>={mercato:'Mercato',opportunita:'Opportunità',privati:'Privati',usciti:'Usciti e venduti',notizie:'Notizie'};const total=new Set(Object.entries(c.state.notices).flatMap(([tab,records])=>Object.keys(records).map(id=>(tab==='notizie'?'news:':'property:')+id))).size;return <details className="lr-notification-menu"><summary aria-label={`${total} record da leggere`}><Bell size={18}/>{total?<span className="lr-notice-count">{total}</span>:null}</summary><div role="region" aria-label="Notifiche interne"><strong>Aggiornamenti dell’archivio</strong><p>Nuovi per te o cambiati dall’ultima lettura.</p>{Object.entries(labels).map(([tab,label])=><div key={tab}><Link href={`/intelligence?vista=${tab}`}>{label} <TabNotice tab={tab}/></Link><button onClick={()=>void c.save({action:'read',tab})}>Segna letti</button></div>)}{!total?<p>Nessun aggiornamento da leggere.</p>:null}{c.error?<p role="status">{c.error}</p>:null}</div></details>}
+export function TabNotice({tab}:{tab:string}){const c=useContext(Context),n=tab==='nuove'?c?.state.feed?.length??0:Object.keys(c?.state.notices[tab]??{}).length;return n?<span className="lr-notice-count" title={`${n} record nuovi o aggiornati da leggere`}>{n}</span>:null;}
+
+const feedLabels:Record<string,string>={mercato:'Mercato',opportunita:'Opportunità',privati:'Radar privati',usciti:'Usciti e venduti',notizie:'Notizie'};
+const feedFilters=[['new','Nuovi'],['updated','Aggiornati'],['all','Tutti']] as const;
+export function WorkspaceFeed(){
+ const context=useContext(Context);
+ const [filter,setFilter]=useState<typeof feedFilters[number][0]>('all'),[limit,setLimit]=useState(25),[busy,setBusy]=useState('');
+ const feed=context?.state.feed;
+ const rows=(feed??[]).filter(row=>filter==='all'||filter===row.notice);
+ return <section className="lr-workspace-feed" aria-label="Annunci e notizie da leggere">
+  <div className="lr-feed-controls">
+   {feedFilters.map(([id,label])=><button type="button" key={id} aria-pressed={filter===id} onClick={()=>{setFilter(id);setLimit(25)}}>{label} {feed?feed.filter(row=>id==='all'||row.notice===id).length:null}</button>)}
+  </div>
+  {context?.error?<p role="status">{context.error}</p>:!feed?<p role="status">Caricamento degli avvisi…</p>:null}
+  {feed&&!rows.length?<p>Nessun risultato da leggere in questa vista.</p>:null}
+  <ul>{rows.slice(0,limit).map(row=>{
+   const key=row.tab+':'+row.id;
+   const href=row.tab==='notizie'?'/intelligence?vista=notizie#notizia-'+encodeURIComponent(row.id)
+    :`/casa/${encodeURIComponent(row.id)}?`+new URLSearchParams({origine:row.tab,ritorno:'/intelligence?vista=nuove'});
+   return <li key={key}><div>
+    <span className="lr-feed-tag">{row.notice==='new'?'Nuovo':'Aggiornato'} · {feedLabels[row.tab]}</span>
+    <Link href={href} prefetch={false}>{row.title}</Link>
+    {row.agency||row.changes.length?<small>{[row.agency,...row.changes].filter(Boolean).join(' · ')}</small>:null}
+   </div><button type="button" disabled={Boolean(busy)} onClick={async()=>{setBusy(key);try{
+    await context?.save(row.tab==='notizie'?{action:'read',tab:row.tab,id:row.id}:{action:'read-property',tab:row.tab,id:row.id,expectedHash:row.hash??undefined});
+   }finally{setBusy('')}}}>{busy===key?'Salvataggio…':'Segna come letto'}</button></li>;
+  })}</ul>
+  {rows.length>limit?<button type="button" onClick={()=>setLimit(value=>value+25)}>Mostra altri</button>:null}
+ </section>;
+}
+export function NotificationBell(){const c=useContext(Context);if(!c)return null;const labels:Record<string,string>={mercato:'Mercato',opportunita:'Opportunità',privati:'Privati',usciti:'Usciti e venduti',notizie:'Notizie'};const total=new Set(Object.entries(c.state.notices).flatMap(([tab,records])=>Object.keys(records).map(id=>(tab==='notizie'?'news:':'property:')+id))).size;return <details className="lr-notification-menu"><summary aria-label={`${total} record da leggere`}><Bell size={18}/>{total?<span className="lr-notice-count">{total}</span>:null}</summary><div role="region" aria-label="Notifiche interne"><strong>Aggiornamenti dell’archivio</strong><p><Link href="/intelligence?vista=nuove">Apri Nuove</Link></p>{Object.entries(labels).map(([tab,label])=><div key={tab}><Link href={`/intelligence?vista=${tab}`}>{label} <TabNotice tab={tab}/></Link><button onClick={()=>void c.save({action:'read',tab})}>Segna letti</button></div>)}{!total?<p>Nessun aggiornamento da leggere.</p>:null}{c.error?<p role="status">{c.error}</p>:null}</div></details>}
 export function RecordTools({id,tab}:{id:string;tab:string}){const c=useContext(Context),[busy,setBusy]=useState(false);if(!c)return null;const active=c.state.favorites.includes(id),notice=c.state.notices[tab]?.[id];return <span className="lr-record-tools"><button disabled={busy} aria-label={active?'Rimuovi dai preferiti':'Aggiungi ai preferiti'} aria-pressed={active} onClick={async()=>{setBusy(true);try{await c.save({action:'favorite',id,active:!active})}finally{setBusy(false)}}}><Star size={15} fill={active?'currentColor':'none'}/></button>{notice?<button className="lr-unread" title="Segna questo record come letto" onClick={()=>void c.save(notice==='updated'&&tab!=='notizie'?{action:'read-property',tab,id,expectedHash:c.state.updates?.[tab]?.[id]?.hash}:{action:'read',tab,id})}>{notice==='updated'?'Aggiornato':'Nuovo'}</button>:null}</span>}
 export function NewsNotice({id}:{id:string}){const c=useContext(Context),notice=c?.state.notices.notizie?.[id];return notice?<button className="lr-unread" onClick={()=>void c?.save({action:'read',tab:'notizie',id})}>{notice==='updated'?'Aggiornata':'Nuova'} · Segna letta</button>:null;}
 

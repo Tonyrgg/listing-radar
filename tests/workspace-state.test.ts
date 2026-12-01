@@ -36,3 +36,15 @@ it('acknowledges a property across all its views and rejects a stale displayed v
  expect((await POST(request({action:'read-property',id:property,tab:'mercato',expectedHash:'v1'}))).status).toBe(409);expect(mocks.upsert).not.toHaveBeenCalled();
  expect((await POST(request({action:'read-property',id:property,tab:'mercato',expectedHash:'v2'}))).status).toBe(200);expect(mocks.upsert).toHaveBeenCalledWith([{key:`workspace:${owner}:record:mercato:${property}`,value:version},{key:`workspace:${owner}:record:opportunita:${property}`,value:version}],{onConflict:'key'});
 });
+
+it('ignores coordinate-only differences and lists a civic change once across views', async () => {
+ const previous = {hash:'previous',fields:{address:'Via Roma',latitude:41.1,longitude:16.69}};
+ const current = {hash:'current',fields:{address:'Via Roma'},at:'2026-12-01'};
+ const tabs = {privati:{},usciti:{},notizie:{}};
+ mocks.prefs.mockResolvedValue(['mercato','opportunita'].map(tab=>({key:`workspace:${owner}:record:${tab}:${property}`,value:previous})));
+ mocks.snapshot.mockResolvedValue({...tabs,mercato:{[property]:current},opportunita:{[property]:current}});
+ expect((await (await GET()).json()).feed).toEqual([]);
+ const civic = {...current,fields:{address:'Via Roma 12'}};
+ mocks.snapshot.mockResolvedValue({...tabs,mercato:{[property]:civic},opportunita:{[property]:civic}});
+ expect((await (await GET()).json()).feed).toEqual([expect.objectContaining({id:property,notice:'updated',title:'Via Roma 12',tab:'opportunita'})]);
+});

@@ -26,16 +26,16 @@ export const agencySources: readonly AgencySource[] = [
 
 export const portalSources: readonly AgencySource[] = [
   {id:"immobiliare",label:"Immobiliare.it",icon:"immobiliare.ico",portal:"private",
-    catalog:"https://www.immobiliare.it/vendita-case/bitonto/da-privati/",detailPath:/^\/annunci\/\d+\/?$/i,pageParameters:["pag","page"]},
+    catalog:"https://www.immobiliare.it/vendita-case/bitonto/da-privati/?noAste=1",detailPath:/^\/annunci\/\d+\/?$/i,pageParameters:["pag","page"]},
   {id:"idealista",label:"Idealista",portal:"search",
-    catalog:"https://www.idealista.it/vendita-case/bitonto-bari/",detailPath:/^\/immobile\/\d+\/?$/i,
-    urlScope:/^\/vendita-case\/bitonto-bari(?:\/pagina-\d+\.htm)?\/?$/i,pageParameters:["pagina","page"]},
+    catalog:"https://www.idealista.it/vendita-case/bitonto-bari/con-aste_no/?ordine=da-privati-asc",detailPath:/^\/immobile\/\d+\/?$/i,
+    urlScope:/^\/vendita-case\/bitonto-bari(?:\/con-aste_no)?(?:\/pagina-\d+\.htm)?\/?$/i,pageParameters:["pagina","page"]},
   {id:"casa",label:"Casa.it",icon:"casa.ico",portal:"private",
-    catalog:"https://www.casa.it/vendita/residenziale/bitonto/con-da-privati/",detailPath:/^\/immobili\/\d+\/?$/i,pageParameters:["page","pg"]},
+    catalog:"https://www.casa.it/srp/?tr=vendita&propertyTypeGroup=casa&q=c393e4d5&publisher=privati&isAuction=false&sortType=date-desc",detailPath:/^\/immobili\/\d+\/?$/i,pageParameters:["page","pg"]},
   {id:"subito",label:"Subito",icon:"subito.ico",portal:"search",
-    catalog:"https://www.subito.it/annunci-puglia/vendita/immobili/bari/bitonto/",detailPath:/^\/(?:appartamenti|ville-singole-e-a-schiera|terreni-e-rustici|garage-e-box|uffici-locali-commerciali|case-vacanza|loft-mansarde-e-altro)\/[^/]+-\d+\.htm$/i,pageParameters:["o","page"]},
+    catalog:"https://www.subito.it/annunci-puglia/vendita/immobili/bari/bitonto/?advt=0%2C2",detailPath:/^\/(?:appartamenti|ville-singole-e-a-schiera|terreni-e-rustici|garage-e-box|uffici-locali-commerciali|case-vacanza|loft-mansarde-e-altro)\/[^/]+-\d+\.htm$/i,pageParameters:["o","page"]},
   {id:"casadaprivato",label:"CasaDaPrivato",icon:"casadaprivato.ico",portal:"private",
-    catalog:"https://www.casadaprivato.it/annunci-vendita/immobili/bari-bitonto",detailPath:/^\/[^/]+\/[^/]+-\d+\/?$/i,
+    catalog:"https://www.casadaprivato.it/annunci-vendita/immobili/bari-bitonto?sort=data-desc",detailPath:/^\/[^/]+\/[^/]+-\d+\/?$/i,
     urlScope:/^\/annunci-vendita\/immobili\/bari-bitonto(?:\/pagina-\d+)?\/?$/i},
 ];
 
