@@ -219,14 +219,22 @@ async function refreshPrivateReadModel(db: SupabaseClient, assertOwnership: () =
   check(initial.error);
   const target = Number(initial.data?.source_revision);
   let detail = "refresh concorrente o in attesa";
-  for (const wait of [0, 2500, 7000]) {
-    if (wait) await delay(wait);
+  // A concurrent refresh commonly takes longer than one cron interval. Wait
+  // for the revision this run wrote, even if other collectors advance it again.
+  const deadline = Date.now() + 180_000;
+  let nextAttempt = 0;
+  while (Date.now() < deadline) {
     assertOwnership();
-    const refreshed = await db.rpc("refresh_radar_read_model");
-    if (!refreshed.error && refreshed.data === true) return;
     const state = await db.from("radar_read_model_state").select("refreshed_revision,last_error").single();
     if (!state.error && Number.isFinite(target) && Number(state.data?.refreshed_revision) >= target) return;
-    detail = state.data?.last_error ?? refreshed.error?.code ?? detail;
+    if (Date.now() >= nextAttempt) {
+      const refreshed = await db.rpc("refresh_radar_read_model");
+      if (!refreshed.error && refreshed.data === true) return;
+      detail = refreshed.error?.code ?? detail;
+      nextAttempt = Date.now() + 30_000;
+    }
+    detail = state.data?.last_error ?? state.error?.code ?? detail;
+    await delay(5000);
   }
   throw new Error(`Letture conservate, aggiornamento del registro Radar non confermato (${detail})`);
 }
