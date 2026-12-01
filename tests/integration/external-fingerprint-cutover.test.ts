@@ -27,8 +27,8 @@ it('moves only exact committed payloads, retains matching and blocks duplicate h
   await db.exec((await readFile('supabase/migrations/0068_archive_maintenance.sql','utf8')).replace("alter server radar_prisma_archive options(add keep_connections 'false');",''));
   await db.exec(await readFile('supabase/migrations/0069_archive_receipt_checksums.sql','utf8'));
   await db.exec(await readFile('supabase/migrations/0070_archive_outbox_reclaim.sql','utf8'));
-  await db.exec('create table snapshot_observations(id uuid primary key,publication_id uuid)');
-  await db.exec("insert into snapshot_observations values('00000000-0000-4000-8000-000000000003',null)");
+  await db.exec('create table snapshot_observations(id uuid primary key,publication_id uuid,created_at timestamptz not null default now())');
+  await db.exec("insert into snapshot_observations values('00000000-0000-4000-8000-000000000003',null,'2026-11-10')");
   await db.exec(await readFile('supabase/migrations/0071_scoped_historical_fingerprints.sql','utf8'));
   await db.exec(await readFile('supabase/migrations/0078_bound_new_fingerprint_history_checks.sql','utf8'));
   const before=(await db.query('select * from fingerprint_archive_expanded')).rows;
@@ -67,7 +67,25 @@ it('moves only exact committed payloads, retains matching and blocks duplicate h
   await db.exec(await readFile('supabase/migrations/0072_cache_previous_snapshot_fingerprints.sql','utf8'));
   expect((await db.query("select persist_property_lifecycle_observation_atomic('00000000-0000-4000-8000-000000000003',null,null,null,null,null,null,null,null) result")).rows).toEqual([{result:[1,1]}]);
   expect((await db.query('select n from history_read_counter')).rows).toEqual([{n:1}]);
+  await db.exec(`update fingerprint_archive_receipts set verified_at='2026-11-20';
+   alter table image_fingerprint_current alter column id set default gen_random_uuid();
+   drop function lifecycle_snapshot_fingerprints(uuid);
+   alter function scoped_history(uuid) rename to lifecycle_snapshot_fingerprints;
+   create or replace function persist_property_lifecycle_observation_atomic(uuid,uuid,jsonb,jsonb,jsonb,text,jsonb,jsonb,text)returns jsonb language plpgsql as $$
+   declare v_snapshot_id uuid;
+   begin
+    insert into public.snapshots(id,publication_id) values($1,null) returning id into v_snapshot_id;
+    insert into public.image_fingerprints (property_id, publication_id, snapshot_id, canonical_url, algorithm)
+      values(null,null,v_snapshot_id,'https://test.example/new-photo','A');
+    return to_jsonb(v_snapshot_id);
+   end$$;`);
+  await db.exec(await readFile('supabase/migrations/0114_keep_recent_fingerprints_local.sql','utf8'));
+  expect((await db.query("select * from lifecycle_snapshot_fingerprints('00000000-0000-4000-8000-000000000003')")).rows).toEqual(snapshotBefore);
   await db.exec('drop table radar_external.fingerprint_groups');
+  await db.query("select persist_property_lifecycle_observation_atomic('00000000-0000-4000-8000-000000000010',null,null,null,null,null,null,null,null)");
+  expect((await db.query("select canonical_url from lifecycle_snapshot_fingerprints('00000000-0000-4000-8000-000000000010')")).rows).toEqual([{canonical_url:'https://test.example/new-photo'}]);
+  await expect(db.query("select * from lifecycle_snapshot_fingerprints('00000000-0000-4000-8000-000000000003')")).rejects.toThrow();
+
   await db.exec("insert into publications values('00000000-0000-4000-8000-000000000006')");
   await db.exec("insert into image_fingerprints(id,publication_id,canonical_url,algorithm)values('00000000-0000-4000-8000-000000000008','00000000-0000-4000-8000-000000000006','https://test.example/new-photo','A')");
   expect((await db.query("select count(*)::int n from image_fingerprint_current where id='00000000-0000-4000-8000-000000000008'")).rows).toEqual([{n:1}]);
