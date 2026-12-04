@@ -85,7 +85,7 @@ export function WorkspaceFeed() {
      const details = [feedLabels[row.tab], row.agency, row.tab === 'usciti' && row.outcome ? EXIT_LABELS[row.outcome] : null].filter(Boolean).join(' · ');
      const property = row.tab !== 'notizie';
      const address = property && row.street ? displayPropertyAddress(row.street, row.street, row.civic) : row.title;
-     const missingAddress = property && (!row.street ? row.civic ? `Via non disponibile · Civico ${row.civic}` : 'Via e civico non disponibili'
+     const missingAddress = property && (!row.street ? row.civic ? `Via non disponibile · Civico ${row.civic}` : 'Indirizzo da verificare'
       : !row.civic ? 'Civico non disponibile' : null);
      const thumbnail = photoPage?.ids === thumbnailIds ? photoPage?.urls[row.id] : undefined;
      return <li key={key} className="lr-feed-row">
