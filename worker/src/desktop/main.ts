@@ -24,7 +24,7 @@ import { mergedRunIds } from "../services/run-merge.js";
 import { canCreateCompletedWorkRefinement, refinementSourceJobId } from "../services/refinement-seed.js";
 import { PropertyWorkerRunner, type RunnerEvent } from "../services/runner.js";
 import { connectToChrome, connectToSisterChrome } from "../services/chrome.js";
-import { browseAgency, type AgencyProgress } from "../agency-browser/browse.js";
+import { browseAgency, openPortalCatalog, type AgencyProgress } from "../agency-browser/browse.js";
 import { acquireOpenTabs, type OpenTabProgress } from "../agency-browser/open-tabs.js";
 import { browserSources } from "../agency-browser/sources.js";
 import { buildPortoniRow, portoniDocumentHtml, portoniOwnerSummary, sortPortoniRows, type PortoniRow, type PortoniSheet } from "../services/portoni.js";
@@ -3821,6 +3821,11 @@ function registerIpc() {
   ipcMain.handle("desktop:agency-browse", async (_event, id: unknown) => {
     const source = browserSources.find(entry => entry.id === id);
     if (!source) throw new Error("Fonte non riconosciuta.");
+    if (source.portal) {
+      await openWorkChrome();
+      await openPortalCatalog(workBrowserConfiguration().cdpUrl, source);
+      return { opened: true };
+    }
     if (agencyScan || openTabScan) throw new Error("C’è già una lettura in corso.");
     const controller = new AbortController();
     agencyScan = controller;

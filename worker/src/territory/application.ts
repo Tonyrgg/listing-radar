@@ -200,7 +200,13 @@ export class TerritoryApplication {
     await this.store.change(state => {
       const street = state.streets.find(s => s.id === streetId);
       if (!street || street.linkedOfficialId) throw new Error("Apri la scheda della via associata per modificare la ricerca SISTER");
-      state.memories[streetId] = { ...(state.memories[streetId] ?? { note: "", attention: false }), sisterSearch: settings, updatedAt: now() };
+      const memory = state.memories[streetId];
+      const additionalSearches = settings.additionalSearches ?? memory?.sisterSearch?.additionalSearches;
+      state.memories[streetId] = {
+        ...(memory ?? { note: "", attention: false }),
+        sisterSearch: { ...settings, ...(additionalSearches?.length ? { additionalSearches } : {}) },
+        updatedAt: now(),
+      };
       state.events.push({ id: randomUUID(), streetId, at: now(), text: "Ricerca e voce SISTER della via aggiornate manualmente" });
     });
     this.changed();

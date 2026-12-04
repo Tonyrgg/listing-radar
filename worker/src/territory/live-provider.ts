@@ -103,7 +103,7 @@ export class LiveProvider implements TerritoryProvider {
       // The street inventory includes dwellings and category C (e.g. garages).
       filters: prior?.runSettings?.filters ?? prior?.filters ?? filters ?? { residentialOnly: false },
       strategy: "bulk_exact_variants", prepareSearchAutomatically: true, keepAcquisition: true,
-      sisterSearchText: streetSearch?.searchText, sisterResultName: streetSearch?.resultName,
+      sisterSearchText: streetSearch?.searchText, sisterResultName: streetSearch?.resultName, sisterAdditionalSearches: streetSearch?.additionalSearches,
       // Live is SISTER acquisition here, never a CRM write or a stable worker job.
       mode: "live", importJobId: runId, isCancelled: paused, onCheckpoint: save,
       reuseProperty: async (property, portfolio) => {

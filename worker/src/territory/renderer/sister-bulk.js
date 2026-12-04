@@ -21,6 +21,54 @@ export function createSisterBulk({api,escape,snapshot}) {
       render();
     } finally { loading = false; }
   }
+  function editRow(row, entry) {
+    const cell = row.querySelector('[data-sister-voices]');
+    const form = document.createElement('form');
+    form.innerHTML = '<div data-voice-fields></div><div class="form-actions"><button type="button" data-add-voice>Aggiungi voce SISTER</button><button type="submit" class="primary">Salva</button><button type="button" data-cancel>Annulla</button></div><p role="status"></p>';
+    const fields = form.querySelector('[data-voice-fields]');
+    const feedback = form.querySelector('[role="status"]');
+    const add = form.querySelector('[data-add-voice]');
+    const addVoice = (pair = {searchText:'',resultName:''}) => {
+      const field = document.createElement('div');
+      field.className = 'sister-voice-fields';
+      field.innerHTML = '<label>Parola chiave<input data-keyword maxlength="200" required></label><label>Voce SISTER<input data-name maxlength="200" required></label><button type="button">Rimuovi voce</button>';
+      field.querySelector('[data-keyword]').value = pair.searchText;
+      field.querySelector('[data-name]').value = pair.resultName;
+      field.querySelector('button').onclick = () => { field.remove(); updateControls(); };
+      fields.append(field);
+      updateControls();
+      return field;
+    };
+    function updateControls() {
+      add.disabled = fields.children.length >= 13;
+      for (const field of fields.children) field.querySelector('button').disabled = fields.children.length === 1;
+    }
+    for (const search of [entry, ...(entry.additionalSearches ?? [])]) addVoice(search);
+    add.onclick = () => addVoice().querySelector('input').focus();
+    form.querySelector('[data-cancel]').onclick = () => { row.dataset.markup = ''; render(); };
+    form.onsubmit = async event => {
+      event.preventDefault();
+      const [primary, ...additionalSearches] = Array.from(fields.children, field => ({
+        searchText: field.querySelector('[data-keyword]').value,
+        resultName: field.querySelector('[data-name]').value,
+      }));
+      form.querySelector('[type="submit"]').disabled = true;
+      try {
+        await api.sisterQueuePut({streetId:entry.streetId,search:{...primary,additionalSearches}});
+        row.dataset.markup = '';
+        render();
+        await refresh();
+      } catch (error) {
+        feedback.textContent = error.message.replace(/^Error invoking remote method '[^']+': Error: /, "");
+        form.querySelector('[type="submit"]').disabled = false;
+      }
+    };
+    // Keep the remaining cells and their column widths intact during editing.
+    cell.append(form);
+    cell.querySelector('[data-voice-summary]').hidden = true;
+    row.querySelector('[data-sister-edit]').disabled = true;
+    form.querySelector('input').focus();
+  }
   function render() {
     const attention = data.entries.filter(entry => entry.status === 'paused');
     const complete = data.entries.filter(entry => entry.status === 'completed');
@@ -63,20 +111,13 @@ export function createSisterBulk({api,escape,snapshot}) {
     visible.forEach((entry,index) => {
       const row = mounted.get(entry.streetId) ?? document.createElement('tr');
       row.dataset.street = entry.streetId;
-      const html = `<td><strong>${escape(entry.name)}</strong><small>${escape(entry.municipality)}</small></td><td>${escape(entry.searchText)}</td><td>${escape(entry.matchedName || entry.resultName)}</td><td><strong>${entry.status==='paused'&&entry.needsStreetReview?'Via da verificare':states[entry.status]}</strong> · ${entry.handled}${entry.total!==null?'/'+entry.total:''}${entry.anomalies?`<small>${entry.anomalies} righe da verificare</small>`:''}${entry.error?`<small>${escape(entry.error)}</small>`:''}</td><td>${entry.canEdit?`<button data-no-icon data-sister-edit ${data.active?'disabled':''}>Modifica</button>`:''}<button data-no-icon data-sister-remove ${data.active?'disabled':''}>Rimuovi</button></td>`;
+      const html = `<td><strong>${escape(entry.name)}</strong><small>${escape(entry.municipality)}</small></td><td>${[entry,...(entry.additionalSearches??[])].map(search=>`<div>${escape(search.searchText)}</div>`).join('')}</td><td data-sister-voices><div data-voice-summary>${[entry,...(entry.additionalSearches??[])].map(search=>`<div>${escape(search.resultName)}</div>`).join('')}${entry.matchedName&&entry.matchedName!==entry.resultName?`<small>Trovata: ${escape(entry.matchedName)}</small>`:''}</div></td><td><strong>${entry.status==='paused'&&entry.needsStreetReview?'Via da verificare':states[entry.status]}</strong> · ${entry.handled}${entry.total!==null?'/'+entry.total:''}${entry.anomalies?`<small>${entry.anomalies} righe da verificare</small>`:''}${entry.error?`<small>${escape(entry.error)}</small>`:''}</td><td>${entry.canEdit?`<button data-no-icon data-sister-edit ${data.active?'disabled':''}>Modifica</button>`:''}<button data-no-icon data-sister-remove ${data.active?'disabled':''}>Rimuovi</button></td>`;
       if (row.dataset.markup !== html) {
         row.innerHTML = html;
         row.dataset.markup = html;
         row.querySelector('[data-sister-remove]').onclick = act(() => api.sisterQueueRemove(entry.streetId));
         const edit = row.querySelector('[data-sister-edit]');
-        if (edit) edit.onclick = () => {
-          const street = snapshot().streets.find(street => street.id === entry.streetId);
-          if (!street) return;
-          $('sister-bulk-street').value = label(street);
-          $('sister-bulk-keyword').value = entry.searchText;
-          $('sister-bulk-name').value = entry.resultName;
-          $('sister-bulk-keyword').focus();
-        };
+        if (edit) edit.onclick = () => editRow(row, entry);
       }
       if (body.rows[index] !== row) body.insertBefore(row, body.rows[index] || null);
     });
@@ -115,6 +156,7 @@ export function createSisterBulk({api,escape,snapshot}) {
   $('sister-bulk-form').onsubmit=act(async()=>{
     const street=snapshot().streets.find(s=>label(s)===$('sister-bulk-street').value);
     if(!street)throw Error('Seleziona una via dall’elenco');
+    if(data?.entries.some(entry=>entry.streetId===street.id))throw Error('La via è già in coda. Usa Modifica sulla sua riga.');
     await api.sisterQueuePut({streetId:street.id,search:{searchText:$('sister-bulk-keyword').value,resultName:$('sister-bulk-name').value}});
     $('sister-bulk-form').reset();
   });

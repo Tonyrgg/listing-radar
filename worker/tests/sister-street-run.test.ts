@@ -554,6 +554,10 @@ describe("preparazione automatica della via", () => {
     const server = createServer((request, response) => {
       response.setHeader("content-type", "text/html; charset=utf-8");
       const [percorso, query] = (request.url ?? "/").split("?");
+      if (percorso === "/results") {
+        response.end('<p>Nessuna corrispondenza trovata</p><form name="SceltaIndirizzoForm" action="/cerca"><input type="submit" value="Indietro"></form>');
+        return;
+      }
       if (percorso === "/cerca") {
         richieste.push(Object.fromEntries(new URLSearchParams(query ?? "")));
         if (caldarola) {
@@ -563,6 +567,7 @@ describe("preparazione automatica della via", () => {
           return;
         }
         response.end(`<!doctype html><body>
+          <form name="ricercaIndForm" action="/"><input type="submit" value="Indietro"></form>
           <form name="SceltaIndirizzoForm" action="/results">
             <select name="indirizzoSel">
               <option value="542250#236#VIA BORGO SAN FRANCESCO">VIA BORGO SAN FRANCESCO</option>
@@ -659,6 +664,40 @@ describe("preparazione automatica della via", () => {
     } finally {
       await browser.close();
       await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    }
+  }, 30_000);
+
+  it("acquisisce tutte le voci configurate e conserva le rimanenti nella ripresa", async () => {
+    const { server, richieste } = sisterFinto();
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as AddressInfo).port;
+    const browser = await chromium.launch({ headless: true, channel: "chrome" });
+    try {
+      const page = await browser.newPage();
+      await page.goto(`http://127.0.0.1:${port}/`);
+      const options = {
+        prepareSearchAutomatically: true,
+        sisterSearchText: "FRANC",
+        sisterResultName: "VIA BORGO SAN FRANCESCO",
+        sisterAdditionalSearches: [{ searchText: "PRIVATA", resultName: "VIA PRIVATA BORGO SAN FRANCESCO" }],
+      };
+      let pause = false;
+      const checkpoint = await new SisterStreetRun(page, {
+        ...options,
+        isCancelled: () => pause,
+        onCheckpoint: saved => { if (saved.currentVariantIndex === 1) pause = true; },
+      }).run("VIA SAN FRANCESCO");
+      expect(checkpoint.status).toBe("paused");
+      expect(checkpoint.variants.map(variant => variant.sourceId)).toEqual(["542250", "557509", "38719"]);
+      expect(richieste.filter(request => request.indirizzo).map(request => request.indirizzo)).toEqual(["FRANC", "PRIVATA"]);
+      await page.goto(`http://127.0.0.1:${port}/`);
+      const resumed = await new SisterStreetRun(page, { prepareSearchAutomatically: true }).run("VIA SAN FRANCESCO", checkpoint);
+      expect(resumed.status).toBe("completed");
+      expect(resumed.results.map(result => result.variantSourceId)).toEqual(["542250", "557509", "38719"]);
+      expect(new Set(resumed.results.map(result => result.variantKey)).size).toBe(3);
+    } finally {
+      await browser.close();
+      await new Promise<void>(resolve => server.close(() => resolve()));
     }
   }, 30_000);
 

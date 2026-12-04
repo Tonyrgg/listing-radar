@@ -1,3 +1,4 @@
+import { futuraGalleryImages, isFuturaPublication } from "./futura-gallery";
 import {privateGalleryImages} from "./private-images";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
@@ -936,11 +937,17 @@ export class PropertyLifecycleReadRepository {
       throwIfError(result.error),
     );
     const imagePaths = property.representativeImagePaths.slice(0, 1);
-    const signedImages = imagePaths.length
-      ? await this.db.storage
-          .from("property-lifecycle-visuals")
-          .createSignedUrls(imagePaths, 60 * 30)
-      : { data: [], error: null };
+    const futuraPublication = (publicationResult.data ?? []).find(row =>
+      isFuturaPublication(row.canonical_url, row.source_key));
+    const [signedImages, futuraSnapshot] = await Promise.all([
+      imagePaths.length ? this.db.storage.from("property-lifecycle-visuals").createSignedUrls(imagePaths, 60 * 30)
+        : Promise.resolve({ data: [], error: null }),
+      futuraPublication ? this.db.from("snapshots").select("assets:normalized_payload->assets")
+        .eq("publication_id", futuraPublication.id).order("observed_at", { ascending: false }).order("id", { ascending: false })
+        .limit(1).maybeSingle() : Promise.resolve({ data: null, error: null }),
+    ]);
+    const futuraImages = futuraGalleryImages(futuraSnapshot.data?.assets, futuraPublication?.source_key);
+    const localImages = (signedImages.data ?? []).flatMap(item => item.signedUrl ? [item.signedUrl] : []);
     const historyHasNext = (eventResult.data?.length ?? 0)>40 || (evidenceResult.data?.length ?? 0)>60;
     const eventRows = (eventResult.data ?? []).slice(0,40) as Array<Record<string, unknown>>;
     const opportunityRows = opportunityResult.data
@@ -1091,7 +1098,8 @@ export class PropertyLifecycleReadRepository {
         source: String(row.source),
         effectiveAt: String(row.effective_at),
       })),
-      imageUrls: (signedImages.data ?? []).length ? (signedImages.data ?? []).flatMap((item) => item.signedUrl ? [item.signedUrl] : []) : privatePublications.flatMap(p=>p.imageUrls??[]).slice(0,8),
+      imageUrls: futuraImages.length ? [...futuraImages, ...localImages] : localImages.length
+        ? localImages : privatePublications.flatMap(p=>p.imageUrls??[]).slice(0,8),
     };
   }
 }

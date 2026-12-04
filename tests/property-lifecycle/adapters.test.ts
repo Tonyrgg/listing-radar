@@ -1,3 +1,4 @@
+import { futuraGalleryImages, isFuturaPublication } from "@/lib/property-lifecycle/read-models/futura-gallery";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
@@ -608,8 +609,9 @@ describe("Futura Immobiliare V2 adapter", () => {
       municipality: "Bitonto",
       streetName: "Via Cavallotti",
       scope: "IN_SCOPE",
-      precision: "EXACT_COORDINATES",
+      precision: "STREET_ONLY",
     });
+    expect(result.provenance.publishedMapPin).toBeUndefined();
     expect(result.marketStart).toMatchObject({
       method: "AGESTA_ARTICLE_PUBLISHED_DATE",
       lowerBound: "2026-08-04T00:00:00.000Z",
@@ -629,6 +631,22 @@ describe("Futura Immobiliare V2 adapter", () => {
       ),
     ).toBe(true);
     expect(result.status.value).toBe("UNKNOWN");
+  });
+
+  it("exposes source photo URLs with exterior priority and keeps gallery scope", () => {
+    const url = "https://www.futurabitonto.it/web/immobile_dettaglio.asp?cod_annuncio=2587000&language=ita";
+    const document = sourceDocument("futura-active-detail.html", url, "2587000");
+    const gallery = "https://agestanet.risorseimmobiliari.it/public/annunci/10116";
+    document.response.body = document.response.body.replace('<div id="mainfoto">', `<div id="mainfoto">
+      <img data-src="${gallery}/2587000/photo.jpg" alt="Balcone">
+      <img src="${gallery}/9999999/estranea.jpg" alt="Balcone">
+    `);
+    const listing = normalizeFuturaDetail(document);
+    const images = futuraGalleryImages(listing.assets, listing.source.sourceKey);
+    expect(isFuturaPublication(listing.source.canonicalUrl, listing.source.sourceKey)).toBe(true);
+    expect(images).toHaveLength(3);
+    expect(images[0]).toBe(`${gallery}/2587000/photo.jpg`);
+    expect(images.every(image => image.startsWith(`${gallery}/2587000/`))).toBe(true);
   });
 
   it("strictly excludes a Futura publication in Bari/Palese", () => {

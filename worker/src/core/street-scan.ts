@@ -4,6 +4,7 @@ export type SisterStreetVariant = {
   text: string;
   sourceId: string;
   occurrence: number;
+  searchText?: string;
 };
 
 export function normalizeSisterStreet(value: string): string {

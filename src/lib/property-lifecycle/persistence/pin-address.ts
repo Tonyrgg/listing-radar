@@ -22,7 +22,7 @@ export function applyPinAddress(listing:NormalizedListingV2,proof:Record<string,
  });
 }
 export async function enrichCachedPinAddress(db:SupabaseClient,listing:NormalizedListingV2){
- if(!['vistocasa','futura'].includes(listing.adapterKey)||!listing.provenance.publishedMapPin||listing.location.latitude===null||listing.location.longitude===null)return listing;
+ if(listing.adapterKey!=='vistocasa'||!listing.provenance.publishedMapPin||listing.location.latitude===null||listing.location.longitude===null)return listing;
  const result=await db.from('publisher_pin_address_cache').select('payload').eq('pin_key',pinAddressKey(listing.location.latitude,listing.location.longitude)).maybeSingle();
  if(result.error||!result.data)return listing;
  return applyPinAddress(listing,result.data.payload);

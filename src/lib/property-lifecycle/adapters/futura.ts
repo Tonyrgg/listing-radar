@@ -184,29 +184,26 @@ function coordinate(value: string | null | undefined, maximum: number): number |
 }
 
 function futuraAssets($: CheerioAPI, externalId: string): NormalizedAsset[] {
-  const urls = new Set<string>();
-  $("#mainfoto a[href]").each((_, element) => {
-    const href = $(element).attr("href");
-    if (!href) {
-      return;
-    }
+  const urls = new Map<string, boolean>();
+  $("#mainfoto a[href], #mainfoto img[src], #mainfoto img[data-src], #mainfoto img[data-original]").each((_, element) => {
+    const node = $(element);
+    const href = node.attr("href") ?? node.attr("data-src") ?? node.attr("data-original") ?? node.attr("src");
+    if (!href) return;
     try {
       const url = new URL(href, FUTURA_BASE_URL);
-      if (
-        url.hostname.toLocaleLowerCase("it") !== "agestanet.risorseimmobiliari.it" ||
+      if (url.protocol !== "https:" || url.host !== "agestanet.risorseimmobiliari.it" ||
         !url.pathname.startsWith(`/public/annunci/10116/${externalId}/`) ||
-        !/\.(?:jpe?g|png|webp)$/i.test(url.pathname)
-      ) {
-        return;
-      }
+        !/\.(?:jpe?g|png|webp)$/i.test(url.pathname)) return;
       url.search = "";
-      urls.add(url.toString());
-    } catch {
-      // Malformed source media is ignored and reflected by an empty/short gallery warning.
-    }
+      url.hash = "";
+      const key = url.toString();
+      const label = [url.pathname,node.attr("title"),node.attr("alt"),node.find("img").attr("alt")].filter(Boolean).join(" ");
+      const exterior = /balcon|terrazz|facciat|prospett|estern|panoram/i.test(label);
+      urls.set(key, exterior || urls.get(key) === true);
+    } catch { /* malformed media link */ }
   });
 
-  return [...urls].slice(0, 60).map((url) => ({
+  return [...urls].slice(0, 60).map(([url, exterior]) => ({
     kind: /planimetr|piantina|floor.?plan|pianta[-_.]/i.test(url) ? "FLOORPLAN" : "IMAGE",
     url,
     canonicalUrl: url,
@@ -215,6 +212,7 @@ function futuraAssets($: CheerioAPI, externalId: string): NormalizedAsset[] {
     metadata: {
       originalAgestaAsset: true,
       lastModifiedEligibleForMarketStart: true,
+      ...(exterior ? { exteriorPhotoHint: true } : {}),
     },
   }));
 }
@@ -332,7 +330,7 @@ export function normalizeFuturaDetail(document: SourceDocument): NormalizedListi
       locality: district,
       latitude,
       longitude,
-      coordinatesExact: latitude!==null&&longitude!==null&&latitude!==0&&longitude!==0,
+      coordinatesExact: false,
     }),
     status: {
       value: "UNKNOWN",
@@ -361,7 +359,7 @@ export function normalizeFuturaDetail(document: SourceDocument): NormalizedListi
       ...(assets.length === 0 ? ["missing_scoped_gallery"] : []),
     ],
     provenance: {
-      publishedMapPin:latitude!==null&&longitude!==null&&latitude!==0&&longitude!==0?{latitude,longitude,sourceUrl:canonical,method:'FUTURA_DETAIL_MAP_PIN',independentlyVerified:false}:null,
+      publisherMapApproximate: latitude !== null && longitude !== null,
       inventorySummary: document.item.summary,
       reportedSource: "public_agesta_html",
       agestaAgencyId: 10116,

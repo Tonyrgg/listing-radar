@@ -294,7 +294,7 @@ window.propertyWorker.onAgencyProgress?.(paintAgencyRead);
 window.propertyWorker.onOpenTabsProgress?.(paintOpenTabs);
 void window.propertyWorker.getAgencySources?.().then(({sources,progress,openTabs}) => {
   desktopSources = sources;
-  const button = source => `<button type="button" class="button secondary agency-source" data-agency-browse="${esc(source.id)}">${source.icon ? `<img alt="" src="./source-icons/${esc(source.icon)}">` : `<span class="agency-monogram" aria-hidden="true">${esc(source.label.slice(0,2).toUpperCase())}</span>`}<span>${esc(source.label)}</span></button>`;
+  const button = source => `<button type="button" class="button secondary agency-source" ${source.portal?'data-portal-open':'data-agency-browse'}="${esc(source.id)}">${source.icon ? `<img alt="" src="./source-icons/${esc(source.icon)}">` : `<span class="agency-monogram" aria-hidden="true">${esc(source.label.slice(0,2).toUpperCase())}</span>`}<span>${esc(source.label)}</span></button>`;
   $('agencyButtons').innerHTML = sources.filter(source => !source.portal).map(button).join("");
   $('portalButtons').innerHTML = sources.filter(source => source.portal).map(button).join("");
   paintAgencyRead(progress);
@@ -3548,6 +3548,17 @@ document.addEventListener("click", async (event) => {
   if (target.id === "openTabsStop") {
     $('openTabsProgress').textContent = "Interruzione in corso…";
     await window.propertyWorker.stopOpenTabs();
+    return;
+  }
+  if (target.dataset.portalOpen) {
+    const portal = desktopSources.find(source => source.id === target.dataset.portalOpen);
+    target.disabled = true;
+    try {
+      await window.propertyWorker.browseAgency(target.dataset.portalOpen);
+      $('portalFeedback').textContent = `${portal?.label ?? "Portale"} aperto nel Chrome di lavoro.`;
+    } catch {
+      $('portalFeedback').textContent = "Impossibile aprire il portale nel Chrome di lavoro.";
+    } finally { target.disabled = false; }
     return;
   }
   if (target.dataset.agencyBrowse) {

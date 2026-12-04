@@ -82,6 +82,8 @@ export type SisterStreetRunProgress = {
   address: string | null;
 };
 
+type StreetSearch = { searchText: string; resultName: string };
+
 export type SisterStreetRunCheckpoint = {
   version: 3 | 4;
   strategy: "bulk_exact_variants" | "civic_fallback";
@@ -109,6 +111,7 @@ export type SisterStreetRunCheckpoint = {
     refinementSecondaryStreet?: string | null;
     sisterSearchText?: string | null;
     sisterResultName?: string | null;
+    sisterAdditionalSearches?: StreetSearch[];
   };
   status: "running" | "paused" | "completed" | "failed";
   startedAt: string;
@@ -305,6 +308,7 @@ type StreetRunOptions = {
   prepareSearchAutomatically?: boolean;
   sisterSearchText?: string | null;
   sisterResultName?: string | null;
+  sisterAdditionalSearches?: StreetSearch[];
   strategy?: "bulk_exact_variants" | "civic_fallback";
   mode?: "dry_run" | "live";
   importJobId?: string | null;
@@ -407,13 +411,16 @@ export class SisterStreetRun {
     this.sisterSearchText = (resume ? resume.runSettings?.sisterSearchText : this.options.sisterSearchText)?.trim() ?? "";
     this.sisterResultName = (resume ? resume.runSettings?.sisterResultName : this.options.sisterResultName)?.trim() ?? "";
     if (resume && normalizeSisterStreet(resume.requestedStreet) !== normalizeSisterStreet(requestedStreet)) throw new Error("Il checkpoint appartiene a una via diversa");
+    const additionalSearches = (resume ? resume.runSettings?.sisterAdditionalSearches : this.options.sisterAdditionalSearches) ?? [];
     this.lockedAddressLabel = resume?.variants?.[0]?.text;
     await this.options.onProgress?.({
       phase: "preparing", variantIndex: 0, variantTotal: 0, variantSourceId: null,
       current: 0, total: 0, address: null,
     });
     const variants = this.prepareSearchAutomatically
-      ? await this.prepareStreetOrReuseOpenList(requestedStreet)
+      ? additionalSearches.length
+        ? resume?.variants?.length ? resume.variants : await this.prepareMultipleStreets(requestedStreet, additionalSearches)
+        : await this.prepareStreetOrReuseOpenList(requestedStreet)
       : await this.readPreparedAddressList(requestedStreet, Boolean(resume));
     this.lockedAddressLabel = variants[0]?.text;
     const normalizedRequestedStreet = normalizeSisterStreet(requestedStreet);
@@ -444,6 +451,7 @@ export class SisterStreetRun {
             filters: this.filters,
             sisterSearchText: this.sisterSearchText || null,
             sisterResultName: this.sisterResultName || null,
+            ...(additionalSearches.length ? { sisterAdditionalSearches: additionalSearches } : {}),
           },
           consecutiveEmptyByVariant: Object.fromEntries(variants.map((variant) => [
             variant.key,
@@ -469,6 +477,7 @@ export class SisterStreetRun {
             filters: this.filters,
             sisterSearchText: this.sisterSearchText || null,
             sisterResultName: this.sisterResultName || null,
+            ...(additionalSearches.length ? { sisterAdditionalSearches: additionalSearches } : {}),
             importStreet: this.options.importStreet?.replace(/\s+/g, " ").trim() || null,
             refinementCloudStreet: this.options.refinementCloudStreet?.replace(/\s+/g, " ").trim()
               || this.options.refinementSecondaryStreet?.replace(/\s+/g, " ").trim()
@@ -746,16 +755,34 @@ export class SisterStreetRun {
       : matchingStreetVariants(this.sisterResultName || requestedStreet, options);
   }
 
-  private async prepareStreet(requestedStreet: string): Promise<SisterStreetVariant[]> {
+  private async prepareMultipleStreets(requestedStreet: string, additional: StreetSearch[]) {
+    const variants = new Map<string, SisterStreetVariant>();
+    const searches = [{ searchText: this.sisterSearchText, resultName: this.sisterResultName || requestedStreet }, ...additional];
+    const names = new Set<string>();
+    for (const search of searches) {
+      const name = normalizeSisterStreet(search.resultName);
+      if (names.has(name)) continue;
+      names.add(name);
+      for (const variant of await this.prepareStreet(requestedStreet, search)) {
+        if (!variants.has(variant.value)) {
+          variants.set(variant.value, { ...variant, key: JSON.stringify([variant.text, variant.value]), searchText: search.searchText });
+        }
+      }
+    }
+    return [...variants.values()];
+  }
+
+  private async prepareStreet(requestedStreet: string, requested?: StreetSearch): Promise<SisterStreetVariant[]> {
     await this.ensureSearchForm();
     const form = this.page.locator(SEARCH_FORM);
-    const target = this.lockedAddressLabel || this.sisterResultName || requestedStreet;
+    const target = requested?.resultName || this.lockedAddressLabel || this.sisterResultName || requestedStreet;
+    const searchText = requested?.searchText ?? this.sisterSearchText;
     const toponyms = await readOptions(form.locator('select[name="toponimo"]'));
     const parsed = splitSisterStreetInput(target, toponyms);
     const all = toponyms.find(option => normalizeSisterStreet(option.text) === "TUTTI");
-    const preferred = this.sisterSearchText || parsed.addressText;
+    const preferred = searchText || parsed.addressText;
     const searches = [
-      { text: preferred, toponym: parsed.toponymValue, mode: this.sisterSearchText ? "0" : "1" },
+      { text: preferred, toponym: parsed.toponymValue, mode: searchText ? "0" : "1" },
       ...sisterStreetKeywords(parsed.addressText).slice(0, 2).map(text => ({
         text, toponym: parsed.toponymValue, mode: "0",
       })),
@@ -784,7 +811,8 @@ export class SisterStreetRun {
 
       const select = this.page.locator(ADDRESS_SELECT);
       if (await select.count() === 1) {
-        const variants = this.matchAutomaticAddress(requestedStreet, await readOptions(select));
+        const options = await readOptions(select);
+        const variants = requested ? matchingStreetVariants(target, options) : this.matchAutomaticAddress(requestedStreet, options);
         if (variants.length) return variants;
       } else if (await form.locator('input[name="indirizzo"]').count() !== 1) {
         // A search with no matches can display an intermediate error page.
@@ -851,10 +879,14 @@ export class SisterStreetRun {
     );
   }
 
-  private async ensureAddressList(requestedStreet: string) {
-    if (await this.page.locator(ADDRESS_SELECT).count() === 1) return;
+  private async ensureAddressList(requestedStreet: string, variant: SisterStreetVariant) {
+    const select = this.page.locator(ADDRESS_SELECT);
+    if (await select.count() === 1 && (variant.searchText === undefined ||
+      (await readOptions(select)).some(option => option.value === variant.value))) return;
     if (this.prepareSearchAutomatically) {
-      await this.prepareStreet(requestedStreet);
+      await this.prepareStreet(requestedStreet, variant.searchText === undefined ? undefined : {
+        searchText: variant.searchText, resultName: variant.text,
+      });
       return;
     }
     throw new WorkerError(
@@ -888,7 +920,7 @@ export class SisterStreetRun {
         status: "running", nextRetryAt: null,
       });
       try {
-        await this.ensureAddressList(requestedStreet);
+        await this.ensureAddressList(requestedStreet, variant);
         const liveOptions = exactStreetVariants(variant.text, await readOptions(this.page.locator(ADDRESS_SELECT)));
         /* Il testo visibile puo' comparire piu' volte e, dopo un ritorno o una
          * ripreparazione, SISTER puo' anche riordinare le option. Il value
@@ -928,7 +960,7 @@ export class SisterStreetRun {
           throw error;
         }
         try {
-          await this.recoverToAddressList(requestedStreet);
+          if (variant.searchText === undefined) await this.recoverToAddressList(requestedStreet);
           lastRecoveryError = null;
         } catch (recoveryError) {
           lastRecoveryError = recoveryError;

@@ -350,10 +350,31 @@ async function readPortalCatalog(
   }
 }
 
+function workBrowserEndpoint(cdpUrl: string) {
+  const endpoint = new URL(cdpUrl);
+  if (endpoint.protocol !== "http:" || !["localhost", "127.0.0.1"].includes(endpoint.hostname) ||
+    !endpoint.port || endpoint.pathname !== "/" || endpoint.search || endpoint.hash ||
+    endpoint.username || endpoint.password) throw new Error("Indirizzo del Chrome di lavoro non valido");
+  return endpoint;
+}
+
+export async function openPortalCatalog(cdpUrl: string, source: AgencySource) {
+  const endpoint = workBrowserEndpoint(cdpUrl);
+  const { chromium } = await import("playwright");
+  const browser = await chromium.connectOverCDP(endpoint.origin, { timeout: 8000 });
+  try {
+    const context = browser.contexts()[0];
+    if (!context) throw new Error("Profilo del Chrome di lavoro non trovato");
+    const page = await context.newPage();
+    await page.goto(source.catalog, { waitUntil: "commit", timeout: 15000 });
+    await page.bringToFront();
+  } finally {
+    await browser.close();
+  }
+}
+
 export async function browseAgency(cdpUrl:string,source:AgencySource,signal:AbortSignal,send:(progress:AgencyProgress)=>void) {
-  const endpoint=new URL(cdpUrl);
-  if(endpoint.protocol!=="http:"||!["localhost","127.0.0.1"].includes(endpoint.hostname)||!endpoint.port||
-    endpoint.pathname!=="/"||endpoint.search||endpoint.hash||endpoint.username||endpoint.password)throw new Error("Indirizzo del Chrome di lavoro non valido");
+  const endpoint = workBrowserEndpoint(cdpUrl);
   const links=new Set<string>();
   const progress:AgencyProgress={source:source.id,phase:"catalog",pages:0,found:0,visited:0,failed:0};
   const emit=(phase:AgencyProgress["phase"],message?:string,url?:string)=>send({...progress,phase,message,url});

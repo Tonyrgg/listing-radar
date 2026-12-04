@@ -2,12 +2,12 @@ import { z } from 'zod';
 import {streetAcquisitionAnomalyCount, type SisterStreetRunCheckpoint} from '../services/sister-street-run.js';
 import type { TerritoryApplication } from './application.js';
 import type { TerritoryStore } from './store.js';
-import { sisterStreetSettingsSchema } from './sister-street-settings.js';
+import { sisterStreetSettingsSchema, type SisterStreetSettings } from './sister-street-settings.js';
 import { runSettings } from './run-options.js';
 import { sanitizeSensitiveText } from '../logger.js';
 import { sisterStreetKeywords } from '../core/street-scan.js';
 
-export type SisterQueueEntry = { searchText: string; resultName: string; addedAt: string; updatedAt: string; runId?: string; status: 'ready'|'running'|'paused'|'completed'; error?: string; needsStreetReview?: boolean };
+export type SisterQueueEntry = SisterStreetSettings & { addedAt: string; updatedAt: string; runId?: string; status: 'ready'|'running'|'paused'|'completed'; error?: string; needsStreetReview?: boolean };
 export const sisterQueueInput = z.object({ streetId: z.string().min(1).max(200), search: sisterStreetSettingsSchema }).strict();
 
 /** Queue metadata shares the existing per-street records and their CAS protocol. */
@@ -47,7 +47,7 @@ export class SisterBulk {
       if (!existing.needsStreetReview || !run || run.checkpoint || run.handled)
         throw Error('Questo giro ha un checkpoint. Riprendilo oppure rimuovi la riga per preparare un nuovo giro.');
     }
-    await this.app.configureSisterStreet(streetId, search);
+    await this.app.configureSisterStreet(streetId, { ...search, additionalSearches: search.additionalSearches ?? [] });
     await this.store.change(s => {
       const memory = s.memories[streetId]!;
       memory.sisterQueue = {...search, addedAt: existing?.addedAt ?? new Date().toISOString(), updatedAt: new Date().toISOString(), status: 'ready'};
@@ -69,7 +69,7 @@ export class SisterBulk {
         const resultName=saved?.resultName?.trim()||street.sisterName?.trim();
         const searchText=saved?.searchText?.trim()||(resultName ? sisterStreetKeywords(resultName)[0] : '')||'';
         if(!resultName||!searchText){excluded.push(id);continue;}
-        const search=sisterStreetSettingsSchema.parse({searchText,resultName}),at=new Date().toISOString();
+        const search=sisterStreetSettingsSchema.parse({searchText,resultName,additionalSearches:saved?.additionalSearches}),at=new Date().toISOString();
         memory.sisterSearch=search;memory.sisterQueue={...search,addedAt:at,updatedAt:at,status:'ready'};added++;
       }
       return{added,alreadyQueued,excluded};
@@ -135,7 +135,7 @@ export class SisterBulk {
             break;
           }
           if (prior && !['paused','failed'].includes(prior.state)) throw Error('Questo checkpoint non è riprendibile: nessuna nuova acquisizione avviata');
-          await this.app.configureSisterStreet(id, {searchText:entry.searchText,resultName:entry.resultName});
+          await this.app.configureSisterStreet(id, {searchText:entry.searchText,resultName:entry.resultName,additionalSearches:entry.additionalSearches??[]});
           this.recoveryReason = null;
           const runId = await this.app.start(id, 'scan', [], prior?.id, prior ? undefined : runSettings(), undefined, true);
           phase = 'scan';
