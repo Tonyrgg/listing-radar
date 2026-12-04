@@ -1,6 +1,6 @@
 import {
   previousPropertyReceipt, previousReceipt, propertyNoticeTabs, propertyReceiptKey, updateRecap,
-  versionFields, versionHash, type RecordVersion, type UpdateRecap, type WorkspaceFeedItem,
+  versionFields, versionHash, type RecordVersion, type UpdateRecap, type WorkspaceFeedItem, type WorkspacePreference,
 } from '@/lib/workspace-update-model';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
@@ -31,11 +31,42 @@ function feedItem(id: string, tab: WorkspaceFeedItem['tab'], version: RecordVers
     civic: tab !== 'notizie' && typeof fields?.street_number === 'string' ? fields.street_number.trim() || null : null,
     agency: typeof fields?.agency_name === 'string' ? fields.agency_name : null,
     at: typeof version === 'object' ? version.at ?? null : null,
+    createdAt: null,
     price: typeof fields?.latest_asking_price === 'number' ? fields.latest_asking_price : null,
     outcome: typeof fields?.exit_classification === 'string' ? fields.exit_classification : null,
     changes: recap?.changes ?? [],
     hash: versionHash(version),
   };
+}
+
+async function recordNewNoticeDates(feed: WorkspaceFeedItem[], prefix: string, receipts: Map<string, WorkspacePreference>) {
+  const missing = new Map<string, WorkspaceFeedItem>();
+  for (const item of feed) {
+    if (item.notice !== 'new') continue;
+    const kind = item.tab === 'notizie' ? 'news' : 'property';
+    const key = `${prefix}:notice-created:${kind}:${item.id}`;
+    const existing = receipts.get(key)?.value;
+    if (typeof existing === 'string') item.createdAt = existing;
+    else missing.set(key, item);
+  }
+  if (!missing.size) return;
+
+  const settings = getSupabaseServiceClient().from('app_settings');
+  const keys = [...missing.keys()];
+  const createdAt = new Date().toISOString();
+  for (let offset = 0; offset < keys.length; offset += 100) {
+    const batch = keys.slice(offset, offset + 100);
+    // Keep the first committed timestamp even if two open tabs see the same notice.
+    const { error } = await settings.upsert(batch.map(key => ({ key, value: createdAt })), {
+      onConflict: 'key', ignoreDuplicates: true,
+    });
+    if (error) continue;
+    const saved = await settings.select('key,value').in('key', batch);
+    for (const entry of saved.data ?? []) {
+      const item = missing.get(entry.key);
+      if (item && typeof entry.value === 'string') item.createdAt = entry.value;
+    }
+  }
 }
 
 export async function GET(request?: Request) {
@@ -80,6 +111,7 @@ export async function GET(request?: Request) {
       notices.notizie![id] = item.notice;
       feed.push(item);
     }
+    await recordNewNoticeDates(feed, prefix, receipts);
     feed.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '') || a.title.localeCompare(b.title, 'it'));
     const favorites = prefs.filter(row => row.key.startsWith(`${prefix}:favorite:`) && row.value === true).map(row => row.key.split(':').at(-1));
     return NextResponse.json({ notices, updates, feed, favorites }, { headers: { 'Cache-Control': 'private, no-store' } });

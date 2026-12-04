@@ -12,6 +12,7 @@ export type WorkspaceFeedItem = {
  civic: string | null;
  agency: string | null;
  at: string | null;
+ createdAt: string | null;
  price: number | null;
  outcome: string | null;
  changes: UpdateChange[];

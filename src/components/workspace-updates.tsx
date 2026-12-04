@@ -5,7 +5,7 @@ import Link from 'next/link';
 import {Bell,Star,Check,ArrowRight,ChevronLeft,ChevronRight} from 'lucide-react';
 import type {HistoricalUpdate} from '@/lib/property-lifecycle/read-models/update-history';
 import type {UpdateRecap,WorkspaceFeedItem} from '@/lib/workspace-update-model';
-import {formatCurrency,formatDate,formatNumber} from '@/lib/formatting';
+import {formatCurrency,formatDate,formatDateTime,formatNumber} from '@/lib/formatting';
 import {PropertyThumbnail} from '@/components/property-thumbnail';
 import {displayPropertyAddress} from '@/lib/property-lifecycle/read-models/display-address';
 import {propertyNoticeTabs} from '@/lib/workspace-update-model';
@@ -107,7 +107,7 @@ export function WorkspaceFeed() {
          {row.changes.slice(2).map(change => <FeedChange key={change.field} change={change}/>)}</details>}
        </div> : row.notice === 'new' ? <div className="lr-feed-changes">
         {row.price !== null && <span>{row.tab === 'usciti' ? 'Ultimo prezzo richiesto ' : ''}{formatCurrency(row.price)}</span>}
-        {row.at && <small>{row.tab === 'notizie' ? 'Data atto ' : 'Prima rilevazione '}{formatDate(row.at)}</small>}
+        {row.createdAt && <small>Notifica creata il <time dateTime={row.createdAt}>{formatDateTime(row.createdAt)}</time></small>}
        </div> : <small>{row.tab === 'notizie' ? 'Apri la notizia' : 'Apri la scheda per vedere il confronto'}</small>}
       </div>
       <button className="lr-feed-action" type="button" disabled={Boolean(busy)}

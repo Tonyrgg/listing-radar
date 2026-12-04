@@ -1,11 +1,11 @@
 import {beforeEach,it,expect,vi} from 'vitest';
-const mocks=vi.hoisted(()=>({owner:vi.fn(),prefs:vi.fn(),snapshot:vi.fn(),upsert:vi.fn(),photos:vi.fn()}));
+const mocks=vi.hoisted(()=>({owner:vi.fn(),prefs:vi.fn(),snapshot:vi.fn(),upsert:vi.fn(),photos:vi.fn(),noticeDates:vi.fn()}));
 vi.mock('@/lib/workspace-state',()=>({workspaceOwner:mocks.owner,readWorkspacePreferences:mocks.prefs,latestWorkspaceSnapshot:mocks.snapshot,noticeTabs:['mercato','opportunita','privati','usciti','notizie']}));
-vi.mock('@/lib/supabase/service',()=>({getSupabaseServiceClient:()=>({from:()=>({upsert:mocks.upsert})})}));
+vi.mock('@/lib/supabase/service',()=>({getSupabaseServiceClient:()=>({from:()=>({upsert:mocks.upsert,select:()=>({in:mocks.noticeDates})})})}));
 vi.mock('@/lib/lifecycle-photos',()=>({readPropertyThumbnails:mocks.photos}));
 import {GET,POST} from '../app/api/workspace-state/route';
 const owner='aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',property='bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
-beforeEach(()=>{vi.clearAllMocks();mocks.owner.mockResolvedValue(owner);mocks.prefs.mockResolvedValue([]);mocks.snapshot.mockResolvedValue({mercato:{[property]:'version2'},opportunita:{},privati:{},usciti:{},notizie:{}});mocks.upsert.mockResolvedValue({error:null});});
+beforeEach(()=>{vi.clearAllMocks();mocks.owner.mockResolvedValue(owner);mocks.prefs.mockResolvedValue([]);mocks.snapshot.mockResolvedValue({mercato:{[property]:'version2'},opportunita:{},privati:{},usciti:{},notizie:{}});mocks.upsert.mockResolvedValue({error:null});mocks.noticeDates.mockResolvedValue({data:[],error:null});});
 const request=(body:unknown,origin='http://localhost')=>new Request('http://localhost/api/workspace-state',{method:'POST',headers:{'Content-Type':'application/json',Origin:origin},body:JSON.stringify(body)});
 it('distinguishes unread new records, updates and an individually acknowledged version',async()=>{
  let data=await (await GET()).json();expect(data.notices.mercato[property]).toBe('new');
@@ -92,4 +92,20 @@ it('loads thumbnails in an authenticated, bounded batch without reading the full
  expect((await GET(new Request(url+Array(26).fill(property).join(',')))).status).toBe(400);
  mocks.owner.mockResolvedValue(null);
  expect((await GET(new Request(url+property))).status).toBe(401);
+});
+
+it('returns the original notice creation date instead of the property observation date', async () => {
+ const key=`workspace:${owner}:notice-created:property:${property}`;
+ const version={hash:'version2',fields:{address:'Via Roma'},at:'2026-11-25T10:00:00Z'};
+ const createdAt='2026-12-04T16:20:00.000Z';
+ mocks.snapshot.mockResolvedValue({mercato:{[property]:version},opportunita:{[property]:version},privati:{},usciti:{},notizie:{}});
+ mocks.noticeDates.mockResolvedValue({data:[{key,value:createdAt}],error:null});
+ const initial=await (await GET()).json();
+ expect(initial.feed).toEqual([expect.objectContaining({createdAt,at:version.at})]);
+ expect(mocks.upsert).toHaveBeenCalledWith([{key,value:expect.any(String)}],{onConflict:'key',ignoreDuplicates:true});
+ mocks.upsert.mockClear();
+ mocks.prefs.mockResolvedValue([{key,value:createdAt}]);
+ const reopened=await (await GET()).json();
+ expect(reopened.feed[0].createdAt).toBe(createdAt);
+ expect(mocks.upsert).not.toHaveBeenCalled();
 });
