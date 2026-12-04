@@ -1,5 +1,6 @@
+import { createHash } from 'node:crypto';
 import {
-  previousPropertyReceipt, previousReceipt, propertyNoticeTabs, propertyReceiptKey, updateRecap,
+  previousPropertyReceipt, previousReceiptEntry, propertyNoticeTabs, propertyReceiptKey, updateRecap,
   versionFields, versionHash, type RecordVersion, type UpdateRecap, type WorkspaceFeedItem, type WorkspacePreference,
 } from '@/lib/workspace-update-model';
 import { NextResponse } from 'next/server';
@@ -39,12 +40,20 @@ function feedItem(id: string, tab: WorkspaceFeedItem['tab'], version: RecordVers
   };
 }
 
-async function recordNewNoticeDates(feed: WorkspaceFeedItem[], prefix: string, receipts: Map<string, WorkspacePreference>) {
+function noticeCreationKey(prefix: string, item: WorkspaceFeedItem, previous?: WorkspacePreference) {
+  const kind = item.tab === 'notizie' ? 'news' : 'property';
+  const base = `${prefix}:notice-created:${kind}:${item.id}`;
+  if (!previous) return base;
+  // A repeated change after a later reading is a different notification.
+  const signature = createHash('sha256')
+    .update(JSON.stringify([item.hash, versionHash(previous.value), previous.updated_at ?? null]))
+    .digest('hex');
+  return `${base}:updated:${signature}`;
+}
+
+async function recordNoticeDates(feed: Map<string, WorkspaceFeedItem>, receipts: Map<string, WorkspacePreference>) {
   const missing = new Map<string, WorkspaceFeedItem>();
-  for (const item of feed) {
-    if (item.notice !== 'new') continue;
-    const kind = item.tab === 'notizie' ? 'news' : 'property';
-    const key = `${prefix}:notice-created:${kind}:${item.id}`;
+  for (const [key, item] of feed) {
     const existing = receipts.get(key)?.value;
     if (typeof existing === 'string') item.createdAt = existing;
     else missing.set(key, item);
@@ -86,33 +95,35 @@ export async function GET(request?: Request) {
     const notices: Record<string, Record<string, string>> = Object.fromEntries(noticeTabs.map(tab => [tab, {}]));
     const updates: Record<string, Record<string, UpdateRecap>> = Object.fromEntries(noticeTabs.map(tab => [tab, {}]));
     const seenProperties = new Set<string>();
-    const feed: WorkspaceFeedItem[] = [];
+    const entries = new Map<string, WorkspaceFeedItem>();
 
     for (const tab of propertyNoticeTabs) {
       for (const id of Object.keys(snapshot[tab] ?? {})) {
         if (seenProperties.has(id)) continue;
         seenProperties.add(id);
         const version = currentPropertyVersion(snapshot, id)!;
-        const previous = previousPropertyReceipt(receipts, prefix, id, version)?.value;
+        const receipt = previousPropertyReceipt(receipts, prefix, id, version);
+        const previous = receipt?.value;
         if (versionHash(previous) === versionHash(version)) continue;
         const recap = previous ? updateRecap(previous, version) : undefined;
         if (recap && !recap.previousUnavailable && !recap.changes.length) continue;
         const item = feedItem(id, tab, version, previous, recap);
         notices[tab]![id] = item.notice;
         if (recap) updates[tab]![id] = recap;
-        feed.push(item);
+        entries.set(noticeCreationKey(prefix, item, receipt), item);
       }
     }
 
     for (const [id, version] of Object.entries(snapshot.notizie ?? {})) {
-      const previous = previousReceipt(receipts, prefix, 'notizie', id);
+      const receipt = previousReceiptEntry(receipts, prefix, 'notizie', id);
+      const previous = receipt?.value;
       if (versionHash(previous) === versionHash(version)) continue;
       const item = feedItem(id, 'notizie', version, previous);
       notices.notizie![id] = item.notice;
-      feed.push(item);
+      entries.set(noticeCreationKey(prefix, item, receipt), item);
     }
-    await recordNewNoticeDates(feed, prefix, receipts);
-    feed.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '') || a.title.localeCompare(b.title, 'it'));
+    await recordNoticeDates(entries, receipts);
+    const feed = [...entries.values()].sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '') || a.title.localeCompare(b.title, 'it'));
     const favorites = prefs.filter(row => row.key.startsWith(`${prefix}:favorite:`) && row.value === true).map(row => row.key.split(':').at(-1));
     return NextResponse.json({ notices, updates, feed, favorites }, { headers: { 'Cache-Control': 'private, no-store' } });
   } catch {

@@ -107,8 +107,8 @@ export function WorkspaceFeed() {
          {row.changes.slice(2).map(change => <FeedChange key={change.field} change={change}/>)}</details>}
        </div> : row.notice === 'new' ? <div className="lr-feed-changes">
         {row.price !== null && <span>{row.tab === 'usciti' ? 'Ultimo prezzo richiesto ' : ''}{formatCurrency(row.price)}</span>}
-        {row.createdAt && <small>Notifica creata il <time dateTime={row.createdAt}>{formatDateTime(row.createdAt)}</time></small>}
        </div> : <small>{row.tab === 'notizie' ? 'Apri la notizia' : 'Apri la scheda per vedere il confronto'}</small>}
+        {row.createdAt && <small>Notifica creata il <time dateTime={row.createdAt}>{formatDateTime(row.createdAt)}</time></small>}
       </div>
       <button className="lr-feed-action" type="button" disabled={Boolean(busy)}
        aria-label={`Segna come letto: ${address}`} onClick={() => void acknowledge([row], key)}>

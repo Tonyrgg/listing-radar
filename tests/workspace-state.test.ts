@@ -109,3 +109,26 @@ it('returns the original notice creation date instead of the property observatio
  expect(reopened.feed[0].createdAt).toBe(createdAt);
  expect(mocks.upsert).not.toHaveBeenCalled();
 });
+
+it('keeps the timestamp of an update across views and creates a new one for a later version', async () => {
+ const key=`workspace:${owner}:property:${property}`;
+ const receipt={key,value:{hash:'read-v1',fields:{latest_asking_price:140000}},updated_at:'2026-12-03T10:00:00Z'};
+ const createdAt='2026-12-04T16:20:00.000Z';
+ let version={hash:'v2',fields:{latest_asking_price:130000}};
+ const snapshot=()=>({mercato:{[property]:version},opportunita:{[property]:version},privati:{},usciti:{},notizie:{}});
+ mocks.snapshot.mockResolvedValue(snapshot());
+ mocks.prefs.mockResolvedValue([receipt]);
+ mocks.noticeDates.mockImplementation(async (column,keys) => ({data:[{key:keys[0],value:createdAt}]}));
+ expect((await (await GET()).json()).feed).toEqual([expect.objectContaining({notice:'updated',createdAt,tab:'opportunita'})]);
+ const creationKey=mocks.upsert.mock.calls[0][0][0].key;
+ expect(creationKey).toMatch(/:notice-created:property:.*:updated:/);
+ mocks.upsert.mockClear();
+ mocks.prefs.mockResolvedValue([receipt,{key:creationKey,value:createdAt}]);
+ mocks.snapshot.mockResolvedValue({...snapshot(),opportunita:{},usciti:{[property]:version}});
+ expect((await (await GET()).json()).feed).toEqual([expect.objectContaining({notice:'updated',createdAt,tab:'usciti'})]);
+ expect(mocks.upsert).not.toHaveBeenCalled();
+ version={hash:'v3',fields:{latest_asking_price:120000}};
+ mocks.snapshot.mockResolvedValue(snapshot());
+ await GET();
+ expect(mocks.upsert.mock.calls[0][0][0].key).not.toBe(creationKey);
+});
