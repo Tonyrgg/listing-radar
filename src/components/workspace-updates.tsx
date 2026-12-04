@@ -65,6 +65,7 @@ export function WorkspaceFeed() {
      const key = row.tab + ':' + row.id;
      const href = row.tab === 'notizie' ? '/intelligence?vista=notizie&periodo=all#notizia-' + encodeURIComponent(row.id)
       : `/casa/${encodeURIComponent(row.id)}?` + new URLSearchParams({ origine: row.tab, ritorno:'/intelligence?vista=nuove' });
+     const statusLabel = row.notice === 'updated' ? 'Aggiornato' : row.tab === 'usciti' ? 'Da leggere' : 'Nuovo';
      const details = [feedLabels[row.tab], row.agency, row.tab === 'usciti' && row.outcome ? EXIT_LABELS[row.outcome] : null].filter(Boolean).join(' · ');
      return <li key={key} className="lr-feed-row">
       <div className="lr-feed-identity">
@@ -72,13 +73,13 @@ export function WorkspaceFeed() {
        <small>{details}</small>
       </div>
       <div className="lr-feed-summary">
-       <span className="lr-feed-status" data-status={row.notice}>{row.notice === 'new' ? 'Nuovo' : 'Aggiornato'}</span>
+       <span className="lr-feed-status" data-status={row.notice}>{statusLabel}</span>
        {row.changes.length > 0 ? <div className="lr-feed-changes">
         {row.changes.slice(0, 2).map(change => <FeedChange key={change.field} change={change}/>)}
         {row.changes.length > 2 && <details><summary>Altre modifiche ({row.changes.length - 2})</summary>
          {row.changes.slice(2).map(change => <FeedChange key={change.field} change={change}/>)}</details>}
        </div> : row.notice === 'new' ? <div className="lr-feed-changes">
-        {row.price !== null && <span>{formatCurrency(row.price)}</span>}
+        {row.price !== null && <span>{row.tab === 'usciti' ? 'Ultimo prezzo richiesto ' : ''}{formatCurrency(row.price)}</span>}
         {row.at && <small>{row.tab === 'notizie' ? 'Data atto ' : 'Prima rilevazione '}{formatDate(row.at)}</small>}
        </div> : <small>{row.tab === 'notizie' ? 'Apri la notizia' : 'Apri la scheda per vedere il confronto'}</small>}
       </div>
