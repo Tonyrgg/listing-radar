@@ -45,9 +45,12 @@
 .lr-feed-row > .lr-feed-action { justify-self: end; }
 .lr-feed-columns > :last-child { text-align: right; }
 .lr-feed-identity, .lr-feed-summary, .lr-feed-changes { display: grid; gap: 5px; min-width: 0; }
-.lr-feed-identity a { display: flex; align-items: baseline; gap: 6px; justify-self: start; overflow-wrap: anywhere; font-weight: 650; }
-.lr-feed-identity a svg { flex: 0 0 auto; align-self: center; color: var(--lr-ink-2); }
-.lr-feed-identity a:hover, .lr-feed-summary details summary:hover { text-decoration: underline; }
+.lr-feed-property { display: flex; align-items: flex-start; gap: 10px; min-width: 0; justify-self: start; }
+.lr-feed-property .lr-property-thumbnail { width: 42px; height: 42px; border-radius: var(--lr-radius-control); }
+.lr-feed-property-text { display: grid; min-width: 0; gap: 4px; overflow-wrap: anywhere; }
+.lr-feed-property strong { font-weight: 650; }
+.lr-feed-property strong svg { display: inline-block; vertical-align: middle; margin-inline-start: 5px; color: var(--lr-ink-2); }
+.lr-feed-property:hover strong, .lr-feed-summary details summary:hover { text-decoration: underline; }
 .lr-feed-identity small, .lr-feed-summary small, .lr-feed-change > span:first-child, .lr-feed-before { font-size: .75rem; color: var(--lr-ink-2); }
 .lr-feed-status { justify-self: start; border-radius: 3px; padding: 2px 6px; background: var(--lr-web-raised); color: var(--lr-ink); font-size: .6875rem; font-weight: 650; }
 .lr-feed-status[data-status="new"] { background: var(--lr-web-selected); color: var(--lr-accent); }

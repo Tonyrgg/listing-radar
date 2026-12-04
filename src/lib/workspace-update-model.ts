@@ -1,5 +1,5 @@
 export type RecordFields=Record<string,string|number|null>;
-export type RecordVersion=string|{hash:string;fields:RecordFields;at?:string|null};
+export type RecordVersion=string|{hash:string;fields:RecordFields;at?:string|null;street?:string|null};
 export const propertyNoticeTabs = ['usciti', 'privati', 'opportunita', 'mercato'] as const;
 export type PropertyNoticeTab = typeof propertyNoticeTabs[number];
 export type UpdateChange = { field: string; label: string; before: string | number | null; after: string | number | null };
@@ -8,6 +8,8 @@ export type WorkspaceFeedItem = {
  tab: PropertyNoticeTab | 'notizie';
  notice: 'new' | 'updated';
  title: string;
+ street: string | null;
+ civic: string | null;
  agency: string | null;
  at: string | null;
  price: number | null;

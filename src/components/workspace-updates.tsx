@@ -6,6 +6,8 @@ import {Bell,Star,Check,ArrowRight,ChevronLeft,ChevronRight} from 'lucide-react'
 import type {HistoricalUpdate} from '@/lib/property-lifecycle/read-models/update-history';
 import type {UpdateRecap,WorkspaceFeedItem} from '@/lib/workspace-update-model';
 import {formatCurrency,formatDate,formatNumber} from '@/lib/formatting';
+import {PropertyThumbnail} from '@/components/property-thumbnail';
+import {displayPropertyAddress} from '@/lib/property-lifecycle/read-models/display-address';
 import {propertyNoticeTabs} from '@/lib/workspace-update-model';
 import {EXIT_LABELS} from '@/lib/property-lifecycle/read-models/intelligence';
 type State={feed?:WorkspaceFeedItem[];updates?:Record<string,Record<string,UpdateRecap>>;notices:Record<string,Record<string,string>>;favorites:string[]};
@@ -37,6 +39,20 @@ export function WorkspaceFeed() {
  const lastPage = Math.max(0, Math.ceil(rows.length / feedPageSize) - 1);
  const currentPage = Math.min(page, lastPage);
  const visible = rows.slice(currentPage * feedPageSize, (currentPage + 1) * feedPageSize);
+ const thumbnailIds = visible.filter(row => row.tab !== 'notizie').map(row => row.id).sort().join(',');
+ const [photoPage, setPhotoPage] = useState<{ ids: string; urls: Record<string, string> }>();
+ useEffect(() => {
+  if (!thumbnailIds) return;
+  const controller = new AbortController();
+  const url = '/api/workspace-state?' + new URLSearchParams({ thumbnails: thumbnailIds });
+  void fetch(url, { signal: controller.signal }).then(async response => {
+   if (!response.ok || controller.signal.aborted) return;
+   const { photos } = await response.json() as { photos: Record<string, string> };
+   if (!controller.signal.aborted) setPhotoPage({ ids: thumbnailIds, urls: photos });
+  }).catch(() => { /* Keep the fallback icon if photos cannot be fetched. */ });
+  return () => controller.abort();
+ }, [thumbnailIds]);
+
 
  async function acknowledge(items: WorkspaceFeedItem[], key: string) {
   setBusy(key);
@@ -67,10 +83,21 @@ export function WorkspaceFeed() {
       : `/casa/${encodeURIComponent(row.id)}?` + new URLSearchParams({ origine: row.tab, ritorno:'/intelligence?vista=nuove' });
      const statusLabel = row.notice === 'updated' ? 'Aggiornato' : row.tab === 'usciti' ? 'Da leggere' : 'Nuovo';
      const details = [feedLabels[row.tab], row.agency, row.tab === 'usciti' && row.outcome ? EXIT_LABELS[row.outcome] : null].filter(Boolean).join(' · ');
+     const property = row.tab !== 'notizie';
+     const address = property && row.street ? displayPropertyAddress(row.street, row.street, row.civic) : row.title;
+     const missingAddress = property && (!row.street ? row.civic ? `Via non disponibile · Civico ${row.civic}` : 'Via e civico non disponibili'
+      : !row.civic ? 'Civico non disponibile' : null);
+     const thumbnail = photoPage?.ids === thumbnailIds ? photoPage?.urls[row.id] : undefined;
      return <li key={key} className="lr-feed-row">
       <div className="lr-feed-identity">
-       <Link href={href} prefetch={false}>{row.title}<ArrowRight size={14} aria-hidden="true"/></Link>
-       <small>{details}</small>
+       <Link className="lr-feed-property" href={href} prefetch={false}>
+        {property && <PropertyThumbnail src={thumbnail} address={address}/>}
+        <span className="lr-feed-property-text">
+         <strong>{address}<ArrowRight size={14} aria-hidden="true"/></strong>
+         <small>{details}</small>
+         {missingAddress && <small>{missingAddress}</small>}
+        </span>
+       </Link>
       </div>
       <div className="lr-feed-summary">
        <span className="lr-feed-status" data-status={row.notice}>{statusLabel}</span>
@@ -84,7 +111,7 @@ export function WorkspaceFeed() {
        </div> : <small>{row.tab === 'notizie' ? 'Apri la notizia' : 'Apri la scheda per vedere il confronto'}</small>}
       </div>
       <button className="lr-feed-action" type="button" disabled={Boolean(busy)}
-       aria-label={`Segna come letto: ${row.title}`} onClick={() => void acknowledge([row], key)}>
+       aria-label={`Segna come letto: ${address}`} onClick={() => void acknowledge([row], key)}>
        <Check size={15} aria-hidden="true"/>{busy === key ? 'Salvataggio…' : 'Segna come letto'}
       </button>
      </li>;

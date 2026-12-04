@@ -1,7 +1,8 @@
 import {beforeEach,it,expect,vi} from 'vitest';
-const mocks=vi.hoisted(()=>({owner:vi.fn(),prefs:vi.fn(),snapshot:vi.fn(),upsert:vi.fn()}));
+const mocks=vi.hoisted(()=>({owner:vi.fn(),prefs:vi.fn(),snapshot:vi.fn(),upsert:vi.fn(),photos:vi.fn()}));
 vi.mock('@/lib/workspace-state',()=>({workspaceOwner:mocks.owner,readWorkspacePreferences:mocks.prefs,latestWorkspaceSnapshot:mocks.snapshot,noticeTabs:['mercato','opportunita','privati','usciti','notizie']}));
 vi.mock('@/lib/supabase/service',()=>({getSupabaseServiceClient:()=>({from:()=>({upsert:mocks.upsert})})}));
+vi.mock('@/lib/lifecycle-photos',()=>({readPropertyThumbnails:mocks.photos}));
 import {GET,POST} from '../app/api/workspace-state/route';
 const owner='aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa',property='bbbbbbbb-bbbb-4bbb-bbbb-bbbbbbbbbbbb';
 beforeEach(()=>{vi.clearAllMocks();mocks.owner.mockResolvedValue(owner);mocks.prefs.mockResolvedValue([]);mocks.snapshot.mockResolvedValue({mercato:{[property]:'version2'},opportunita:{},privati:{},usciti:{},notizie:{}});mocks.upsert.mockResolvedValue({error:null});});
@@ -71,4 +72,24 @@ it('marks only displayed versions with one receipt per property and rejects a st
  mocks.upsert.mockClear();
  expect((await POST(request({action:'read-visible',items:[...items,{id:property,tab:'mercato',expectedHash:'old'}]}))).status).toBe(409);
  expect(mocks.upsert).not.toHaveBeenCalled();
+});
+
+it('returns structured address details without changing the property version', async () => {
+ const row={hash:'version2',fields:{address:'Appartamento Bitonto Santi Medici',street_number:'12/A'},street:'Via Roma'};
+ mocks.snapshot.mockResolvedValue({mercato:{[property]:row},opportunita:{},privati:{},usciti:{},notizie:{}});
+ const {feed}=await (await GET()).json();
+ expect(feed[0]).toMatchObject({title:'Appartamento Bitonto Santi Medici',street:'Via Roma',civic:'12/A',hash:'version2'});
+ expect(mocks.photos).not.toHaveBeenCalled();
+});
+
+it('loads thumbnails in an authenticated, bounded batch without reading the full feed', async () => {
+ const url='http://localhost/api/workspace-state?thumbnails=';
+ mocks.photos.mockResolvedValue({[property]:'/photo'});
+ expect(await (await GET(new Request(url+property+','+property))).json()).toEqual({photos:{[property]:'/photo'}});
+ expect(mocks.photos).toHaveBeenCalledWith([property]);
+ expect(mocks.snapshot).not.toHaveBeenCalled();
+ expect((await GET(new Request(url+'invalid'))).status).toBe(400);
+ expect((await GET(new Request(url+Array(26).fill(property).join(',')))).status).toBe(400);
+ mocks.owner.mockResolvedValue(null);
+ expect((await GET(new Request(url+property))).status).toBe(401);
 });

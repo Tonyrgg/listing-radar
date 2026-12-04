@@ -4,6 +4,7 @@ import {
 } from '@/lib/workspace-update-model';
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
+import { readPropertyThumbnails } from '@/lib/lifecycle-photos';
 import { getSupabaseServiceClient } from '@/lib/supabase/service';
 import { workspaceOwner, readWorkspacePreferences, latestWorkspaceSnapshot, noticeTabs, type NoticeSnapshot } from '@/lib/workspace-state';
 
@@ -26,6 +27,8 @@ function feedItem(id: string, tab: WorkspaceFeedItem['tab'], version: RecordVers
   return {
     id, tab, notice: previous ? 'updated' : 'new',
     title: typeof fields?.address === 'string' && fields.address.trim() ? fields.address : tab === 'notizie' ? 'Notizia' : 'Immobile',
+    street: tab !== 'notizie' && typeof version === 'object' ? version.street?.trim() || null : null,
+    civic: tab !== 'notizie' && typeof fields?.street_number === 'string' ? fields.street_number.trim() || null : null,
     agency: typeof fields?.agency_name === 'string' ? fields.agency_name : null,
     at: typeof version === 'object' ? version.at ?? null : null,
     price: typeof fields?.latest_asking_price === 'number' ? fields.latest_asking_price : null,
@@ -35,10 +38,18 @@ function feedItem(id: string, tab: WorkspaceFeedItem['tab'], version: RecordVers
   };
 }
 
-export async function GET() {
+export async function GET(request?: Request) {
   try {
     const owner = await workspaceOwner();
     if (!owner) return NextResponse.json({ error: 'Accesso richiesto' }, { status: 401 });
+    const thumbnailIds = request && new URL(request.url).searchParams.get('thumbnails');
+    if (thumbnailIds != null) {
+      const ids = z.array(z.uuid()).min(1).max(25).safeParse(thumbnailIds.split(','));
+      if (!ids.success) return NextResponse.json({ error: 'Elenco immobili non valido' }, { status: 400 });
+      const photos = await readPropertyThumbnails([...new Set(ids.data)]);
+      return NextResponse.json({ photos }, { headers: { 'Cache-Control': 'private, max-age=120' } });
+    }
+
     const [snapshot, prefs] = await Promise.all([latestWorkspaceSnapshot(), readWorkspacePreferences(owner)]);
     const prefix = `workspace:${owner}`, receipts = new Map(prefs.map(row => [row.key, row]));
     const notices: Record<string, Record<string, string>> = Object.fromEntries(noticeTabs.map(tab => [tab, {}]));
