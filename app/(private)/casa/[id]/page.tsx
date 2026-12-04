@@ -52,7 +52,7 @@ export default async function CasaPage({
   ]);
 
   if (vistaMercato.available && vistaMercato.data) {
-    return <div className="lr-dossier"><PropertyUpdateRecap id={id} preferredTab={typeof query.origine==="string"?query.origine:"mercato"}/><RecordTools id={id} tab={["mercato","opportunita","privati","usciti"].includes(String(query.origine))?String(query.origine):"mercato"}/><SchedaMercato detail={vistaMercato.data} user={user} now={now} origin={typeof query.origine==="string"?query.origine:undefined} returnTo={typeof query.ritorno==="string"?query.ritorno:undefined}>
+    return <div className="lr-dossier"><PropertyUpdateRecap id={id}/><RecordTools id={id} dossier tab={["mercato","opportunita","privati","usciti"].includes(String(query.origine))?String(query.origine):"mercato"}/><SchedaMercato detail={vistaMercato.data} user={user} now={now} origin={typeof query.origine==="string"?query.origine:undefined} returnTo={typeof query.ritorno==="string"?query.ritorno:undefined}>
 <Suspense fallback={<ArchiveLoading label="Caricamento dei documenti dell’immobile"/>}><PropertyDocuments detail={vistaMercato.data} now={now}/></Suspense></SchedaMercato></div>;
   }
 

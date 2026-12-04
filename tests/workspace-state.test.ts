@@ -20,7 +20,7 @@ it('rejects unauthenticated changes and cross origin writes',async()=>{
  mocks.owner.mockResolvedValue(owner);expect((await POST(request({action:'favorite',id:property,active:true},'https://evil.example'))).status).toBe(403);expect(mocks.upsert).not.toHaveBeenCalled();
 });
 it('acknowledges the actual current record version and rejects absent records',async()=>{
- expect((await POST(request({action:'read',tab:'mercato',id:property}))).status).toBe(200);expect(mocks.upsert).toHaveBeenCalledWith({key:`workspace:${owner}:record:mercato:${property}`,value:'version2'},{onConflict:'key'});
+ expect((await POST(request({action:'read',tab:'mercato',id:property}))).status).toBe(200);expect(mocks.upsert).toHaveBeenCalledWith([{key:`workspace:${owner}:property:${property}`,value:'version2'}],{onConflict:'key'});
  expect((await POST(request({action:'read',tab:'mercato',id:'absent'}))).status).toBe(409);
 });
 
@@ -34,7 +34,7 @@ it('returns a field recap for updated properties',async()=>{
 it('acknowledges a property across all its views and rejects a stale displayed version',async()=>{
  const version={hash:'v2',fields:{latest_asking_price:120000}};mocks.snapshot.mockResolvedValue({mercato:{[property]:version},opportunita:{[property]:version},privati:{},usciti:{},notizie:{}});
  expect((await POST(request({action:'read-property',id:property,tab:'mercato',expectedHash:'v1'}))).status).toBe(409);expect(mocks.upsert).not.toHaveBeenCalled();
- expect((await POST(request({action:'read-property',id:property,tab:'mercato',expectedHash:'v2'}))).status).toBe(200);expect(mocks.upsert).toHaveBeenCalledWith([{key:`workspace:${owner}:record:mercato:${property}`,value:version},{key:`workspace:${owner}:record:opportunita:${property}`,value:version}],{onConflict:'key'});
+ expect((await POST(request({action:'read-property',id:property,tab:'mercato',expectedHash:'v2'}))).status).toBe(200);expect(mocks.upsert).toHaveBeenCalledWith([{key:`workspace:${owner}:property:${property}`,value:version}],{onConflict:'key'});
 });
 
 it('ignores coordinate-only differences and lists a civic change once across views', async () => {
@@ -47,4 +47,28 @@ it('ignores coordinate-only differences and lists a civic change once across vie
  const civic = {...current,fields:{address:'Via Roma 12'}};
  mocks.snapshot.mockResolvedValue({...tabs,mercato:{[property]:civic},opportunita:{[property]:civic}});
  expect((await (await GET()).json()).feed).toEqual([expect.objectContaining({id:property,notice:'updated',title:'Via Roma 12',tab:'opportunita'})]);
+});
+
+it('keeps one notice across Intelligence tabs and honors an older read from another view', async () => {
+ const previous = {hash:'read-v1',fields:{address:'Via Roma',latest_asking_price:130000}};
+ const current = {hash:'current-v2',fields:{address:'Via Roma',latest_asking_price:120000}};
+ const snapshot = {mercato:{[property]:current},opportunita:{[property]:current},privati:{[property]:current},usciti:{},notizie:{}};
+ mocks.snapshot.mockResolvedValue(snapshot);
+ mocks.prefs.mockResolvedValue([{key:`workspace:${owner}:record:mercato:${property}`,value:previous,updated_at:'2026-12-01T10:00:00Z'}]);
+ let result = await (await GET()).json();
+ expect(result.notices).toEqual({mercato:{},opportunita:{},privati:{[property]:'updated'},usciti:{},notizie:{}});
+ expect(result.feed).toEqual([expect.objectContaining({tab:'privati',changes:[expect.objectContaining({before:130000,after:120000})]})]);
+ mocks.prefs.mockResolvedValue([{key:`workspace:${owner}:property:${property}`,value:current,updated_at:'2026-12-01T11:00:00Z'}]);
+ mocks.snapshot.mockResolvedValue({...snapshot,privati:{},usciti:{[property]:current}});
+ result = await (await GET()).json();
+ expect(result.feed).toEqual([]);
+});
+
+it('marks only displayed versions with one receipt per property and rejects a stale batch', async () => {
+ const items = [{id:property,tab:'mercato',expectedHash:'version2'},{id:property,tab:'opportunita',expectedHash:'version2'}];
+ expect((await POST(request({action:'read-visible',items}))).status).toBe(200);
+ expect(mocks.upsert).toHaveBeenCalledWith([{key:`workspace:${owner}:property:${property}`,value:'version2'}],{onConflict:'key'});
+ mocks.upsert.mockClear();
+ expect((await POST(request({action:'read-visible',items:[...items,{id:property,tab:'mercato',expectedHash:'old'}]}))).status).toBe(409);
+ expect(mocks.upsert).not.toHaveBeenCalled();
 });

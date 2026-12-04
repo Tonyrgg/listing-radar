@@ -1,53 +1,122 @@
-import {previousReceipt,versionHash,versionFields,updateRecap,type UpdateRecap,type WorkspaceFeedItem} from '@/lib/workspace-update-model';
-import {NextResponse} from 'next/server';
-import {z} from 'zod';
-import {getSupabaseServiceClient} from '@/lib/supabase/service';
-import {workspaceOwner,readWorkspacePreferences,latestWorkspaceSnapshot,noticeTabs} from '@/lib/workspace-state';
-export const dynamic='force-dynamic';
-const input=z.discriminatedUnion('action',[
- z.object({action:z.literal('read-property'),id:z.uuid(),tab:z.enum(['mercato','opportunita','privati','usciti']),expectedHash:z.string().max(100).optional()}),
- z.object({action:z.literal('favorite'),id:z.uuid(),active:z.boolean()}),
- z.object({action:z.literal('read'),tab:z.enum(noticeTabs),id:z.string().min(1).max(200).optional()}),
-]);
-export async function GET(){try{
- const owner=await workspaceOwner();if(!owner)return NextResponse.json({error:'Accesso richiesto'},{status:401});
- const [snapshot,prefs]=await Promise.all([latestWorkspaceSnapshot(),readWorkspacePreferences(owner)]);
- const receipts=new Map(prefs.map(r=>[r.key,r]));
- const notices:Record<string,Record<string,string>>={},updates:Record<string,Record<string,UpdateRecap>>={};
- for(const tab of noticeTabs){notices[tab]={};updates[tab]={};for(const [id,version]of Object.entries(snapshot[tab]??{})){
-  const previous=previousReceipt(receipts,`workspace:${owner}`,tab,id);
-  if(versionHash(previous)!==versionHash(version)){
-   const recap=previous&&tab!=='notizie'?updateRecap(previous,version):null;
-   // A technical hash or recovered agency name alone is not a user-facing change.
-   if(recap&&!recap.previousUnavailable&&!recap.changes.length)continue;
-   notices[tab]![id]=previous?'updated':'new';if(recap)updates[tab]![id]=recap;
-  }
- }}
- const feed=new Map<string,WorkspaceFeedItem>();
- for(const tab of ['privati','usciti','opportunita','mercato','notizie']) for(const [id,kind] of Object.entries(notices[tab]??{})){
-  const key=(tab==='notizie'?'news:':'property:')+id, existing=feed.get(key);
-  if(existing&&(existing.notice==='new'||kind!=='new'))continue;
-  const version=snapshot[tab]![id]!,fields=versionFields(version),recap=updates[tab]?.[id];
-  feed.set(key,{id,tab,notice:kind==='new'?'new':'updated',title:typeof fields?.address==='string'&&fields.address.trim()?fields.address:tab==='notizie'?'Notizia':'Immobile',
-   agency:typeof fields?.agency_name==='string'?fields.agency_name:null,at:typeof version==='object'?version.at??null:null,changes:recap?.changes.map(change=>change.label)??[],hash:versionHash(version)});
- }
- return NextResponse.json({notices,updates,feed:[...feed.values()].sort((a,b)=>(b.at??'').localeCompare(a.at??'')||a.title.localeCompare(b.title,'it')),favorites:prefs.filter(r=>r.key.startsWith(`workspace:${owner}:favorite:`)&&r.value===true).map(r=>r.key.split(':').at(-1))},{headers:{'Cache-Control':'private, no-store'}});
-}catch{return NextResponse.json({error:'Avvisi temporaneamente non disponibili'},{status:503});}}
-export async function POST(request:Request){try{
- const owner=await workspaceOwner();if(!owner)return NextResponse.json({error:'Accesso richiesto'},{status:401});
- const origin=request.headers.get('origin');if(origin&&origin!==new URL(request.url).origin)return NextResponse.json({error:'Origine non consentita'},{status:403});
- const data=input.parse(await request.json()),db=getSupabaseServiceClient();let key:string,value:unknown;
- if(data.action==='read-property'){
-  const snapshot=await latestWorkspaceSnapshot(),current=snapshot[data.tab]?.[data.id];
-  if(!current)return NextResponse.json({error:'Record non disponibile'},{status:409});
-  if(data.expectedHash&&versionHash(current)!==data.expectedHash)return NextResponse.json({error:'Sono disponibili nuove modifiche; aggiorna il riepilogo prima di confermare'},{status:409});
-  const rows=noticeTabs.filter(tab=>tab!=='notizie'&&snapshot[tab]?.[data.id]).map(tab=>({key:`workspace:${owner}:record:${tab}:${data.id}`,value:snapshot[tab]![data.id]}));
-  const saved=await db.from('app_settings').upsert(rows,{onConflict:'key'});if(saved.error)throw saved.error;
-  return NextResponse.json({ok:true});
- }
+import {
+  previousPropertyReceipt, previousReceipt, propertyNoticeTabs, propertyReceiptKey, updateRecap,
+  versionFields, versionHash, type RecordVersion, type UpdateRecap, type WorkspaceFeedItem,
+} from '@/lib/workspace-update-model';
+import { NextResponse } from 'next/server';
+import { z } from 'zod';
+import { getSupabaseServiceClient } from '@/lib/supabase/service';
+import { workspaceOwner, readWorkspacePreferences, latestWorkspaceSnapshot, noticeTabs, type NoticeSnapshot } from '@/lib/workspace-state';
 
- if(data.action==='favorite'){key=`workspace:${owner}:favorite:${data.id}`;value=data.active;}
- else{const latest=(await latestWorkspaceSnapshot())[data.tab]??{};if(data.id){if(!latest[data.id])return NextResponse.json({error:'Record non disponibile'},{status:409});key=`workspace:${owner}:record:${data.tab}:${data.id}`;value=latest[data.id];}else{key=`workspace:${owner}:read:${data.tab}`;value=latest;}}
- const saved=await db.from('app_settings').upsert({key,value},{onConflict:'key'});if(saved.error)throw saved.error;
- return NextResponse.json({ok:true});
-}catch{return NextResponse.json({error:'Salvataggio non confermato; riprova'},{status:400});}}
+export const dynamic = 'force-dynamic';
+const itemId = z.string().min(1).max(200);
+const readItem = z.object({ id: itemId, tab: z.enum(noticeTabs), expectedHash: z.string().min(1).max(100) });
+const input = z.discriminatedUnion('action', [
+  z.object({ action: z.literal('read-property'), id: z.uuid(), tab: z.enum(propertyNoticeTabs), expectedHash: z.string().max(100).optional() }),
+  z.object({ action: z.literal('favorite'), id: z.uuid(), active: z.boolean() }),
+  z.object({ action: z.literal('read'), tab: z.enum(noticeTabs), id: itemId.optional() }),
+  z.object({ action: z.literal('read-visible'), items: z.array(readItem).min(1).max(25) }),
+]);
+
+function currentPropertyVersion(snapshot: NoticeSnapshot, id: string): RecordVersion | undefined {
+  return snapshot.mercato?.[id] ?? propertyNoticeTabs.map(tab => snapshot[tab]?.[id]).find(Boolean);
+}
+
+function feedItem(id: string, tab: WorkspaceFeedItem['tab'], version: RecordVersion, previous?: unknown, recap?: UpdateRecap): WorkspaceFeedItem {
+  const fields = versionFields(version);
+  return {
+    id, tab, notice: previous ? 'updated' : 'new',
+    title: typeof fields?.address === 'string' && fields.address.trim() ? fields.address : tab === 'notizie' ? 'Notizia' : 'Immobile',
+    agency: typeof fields?.agency_name === 'string' ? fields.agency_name : null,
+    at: typeof version === 'object' ? version.at ?? null : null,
+    price: typeof fields?.latest_asking_price === 'number' ? fields.latest_asking_price : null,
+    outcome: typeof fields?.exit_classification === 'string' ? fields.exit_classification : null,
+    changes: recap?.changes ?? [],
+    hash: versionHash(version),
+  };
+}
+
+export async function GET() {
+  try {
+    const owner = await workspaceOwner();
+    if (!owner) return NextResponse.json({ error: 'Accesso richiesto' }, { status: 401 });
+    const [snapshot, prefs] = await Promise.all([latestWorkspaceSnapshot(), readWorkspacePreferences(owner)]);
+    const prefix = `workspace:${owner}`, receipts = new Map(prefs.map(row => [row.key, row]));
+    const notices: Record<string, Record<string, string>> = Object.fromEntries(noticeTabs.map(tab => [tab, {}]));
+    const updates: Record<string, Record<string, UpdateRecap>> = Object.fromEntries(noticeTabs.map(tab => [tab, {}]));
+    const seenProperties = new Set<string>();
+    const feed: WorkspaceFeedItem[] = [];
+
+    for (const tab of propertyNoticeTabs) {
+      for (const id of Object.keys(snapshot[tab] ?? {})) {
+        if (seenProperties.has(id)) continue;
+        seenProperties.add(id);
+        const version = currentPropertyVersion(snapshot, id)!;
+        const previous = previousPropertyReceipt(receipts, prefix, id, version)?.value;
+        if (versionHash(previous) === versionHash(version)) continue;
+        const recap = previous ? updateRecap(previous, version) : undefined;
+        if (recap && !recap.previousUnavailable && !recap.changes.length) continue;
+        const item = feedItem(id, tab, version, previous, recap);
+        notices[tab]![id] = item.notice;
+        if (recap) updates[tab]![id] = recap;
+        feed.push(item);
+      }
+    }
+
+    for (const [id, version] of Object.entries(snapshot.notizie ?? {})) {
+      const previous = previousReceipt(receipts, prefix, 'notizie', id);
+      if (versionHash(previous) === versionHash(version)) continue;
+      const item = feedItem(id, 'notizie', version, previous);
+      notices.notizie![id] = item.notice;
+      feed.push(item);
+    }
+    feed.sort((a, b) => (b.at ?? '').localeCompare(a.at ?? '') || a.title.localeCompare(b.title, 'it'));
+    const favorites = prefs.filter(row => row.key.startsWith(`${prefix}:favorite:`) && row.value === true).map(row => row.key.split(':').at(-1));
+    return NextResponse.json({ notices, updates, feed, favorites }, { headers: { 'Cache-Control': 'private, no-store' } });
+  } catch {
+    return NextResponse.json({ error: 'Avvisi temporaneamente non disponibili' }, { status: 503 });
+  }
+}
+
+export async function POST(request: Request) {
+  try {
+    const owner = await workspaceOwner();
+    if (!owner) return NextResponse.json({ error: 'Accesso richiesto' }, { status: 401 });
+    const origin = request.headers.get('origin');
+    if (origin && origin !== new URL(request.url).origin) return NextResponse.json({ error: 'Origine non consentita' }, { status: 403 });
+    const data = input.parse(await request.json());
+    const prefix = `workspace:${owner}`;
+    const settings = getSupabaseServiceClient().from('app_settings');
+    if (data.action === 'favorite') {
+      const saved = await settings.upsert({ key: `${prefix}:favorite:${data.id}`, value: data.active }, { onConflict: 'key' });
+      if (saved.error) throw saved.error;
+      return NextResponse.json({ ok: true });
+    }
+
+    const snapshot = await latestWorkspaceSnapshot();
+    if (data.action === 'read' && !data.id) {
+      const versions = snapshot[data.tab] ?? {};
+      const value = data.tab === 'notizie' ? versions : Object.fromEntries(Object.keys(versions).map(id => [id, currentPropertyVersion(snapshot, id)]));
+      const saved = await settings.upsert({ key: `${prefix}:read:${data.tab}`, value }, { onConflict: 'key' });
+      if (saved.error) throw saved.error;
+      return NextResponse.json({ ok: true });
+    }
+
+    const items = data.action === 'read-visible' ? data.items
+      : [{ id: data.id!, tab: data.tab, expectedHash: data.action === 'read-property' ? data.expectedHash : undefined }];
+    const rows = new Map<string, { key: string; value: RecordVersion }>();
+    for (const { id, tab, expectedHash } of items) {
+      const value = tab === 'notizie' ? snapshot.notizie?.[id]
+        : z.uuid().safeParse(id).success ? currentPropertyVersion(snapshot, id) : undefined;
+      if (!value || (expectedHash && versionHash(value) !== expectedHash)) {
+        return NextResponse.json({ error: 'Sono disponibili nuove modifiche. Aggiorna il riepilogo prima di confermare.' }, { status: 409 });
+      }
+      const key = tab === 'notizie' ? `${prefix}:record:notizie:${id}` : propertyReceiptKey(prefix, id);
+      rows.set(key, { key, value });
+    }
+    const saved = await settings.upsert([...rows.values()], { onConflict: 'key' });
+    if (saved.error) throw saved.error;
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: 'Salvataggio non confermato. Riprova.' }, { status: 400 });
+  }
+}

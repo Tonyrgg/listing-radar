@@ -12,8 +12,20 @@ export function recordFingerprint(value:unknown){return createHash('sha256').upd
 export async function workspaceOwner(){const user=await getCurrentUser(),allowed=process.env.AUTH_ALLOWED_EMAIL?.trim().toLowerCase();return user&&(!allowed||user.email?.toLowerCase()===allowed)?user.id:null;}
 export async function readWorkspacePreferences(owner:string|null){
  if(!owner)return [];
- const result=await getSupabaseServiceClient().from('app_settings').select('key,value,updated_at').like('key',`workspace:${owner}:%`).limit(10000);
- if(result.error)throw new Error('Preferenze temporaneamente non disponibili');return result.data as WorkspacePreference[];
+ const db = getSupabaseServiceClient();
+ const rows: WorkspacePreference[] = [];
+ const pageSize = 500;
+ let cursor: string | undefined;
+ while (true) {
+  const page = db.from('app_settings').select('key,value,updated_at')
+   .like('key', `workspace:${owner}:%`).order('key').limit(pageSize);
+  if (cursor) page.gt('key', cursor);
+  const { data, error } = await page;
+  if (error || !data) throw new Error('Preferenze temporaneamente non disponibili');
+  rows.push(...data);
+  if (data.length < pageSize) return rows;
+  cursor = data.at(-1)!.key;
+ }
 }
 export async function readFavoriteIds(){const owner=await workspaceOwner(),rows=await readWorkspacePreferences(owner);return rows.filter(r=>r.key.startsWith(`workspace:${owner}:favorite:`)&&r.value===true).map(r=>r.key.split(':').at(-1)!);}
 export const latestWorkspaceSnapshot=unstable_cache(async()=>{
