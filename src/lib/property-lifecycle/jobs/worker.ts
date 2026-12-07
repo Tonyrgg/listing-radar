@@ -10,6 +10,8 @@ import {
 } from "@/lib/property-lifecycle/buildings/importer";
 import {
   LifecycleJobQueue,
+  LifecycleCapacityPause,
+  lifecycleDeferralReason,
   type LifecycleJob,
   type LifecycleJobType,
 } from "@/lib/property-lifecycle/jobs/queue";
@@ -37,6 +39,7 @@ export class AgencySourceUnavailable extends Error {
 export interface WorkerDependencies {
   db: SupabaseClient;
   queue?: LifecycleJobQueue;
+  capacityPaused?: boolean;
   adapterFactory?: (adapterKey: string) => PropertyLifecycleAdapter;
   fetcher?: typeof fetch;
   assetProcessor?: LifecycleAssetProcessor;
@@ -274,7 +277,7 @@ async function executeBuildingDataSync(
 export async function runLifecycleWorkerOnce(
   workerId: string,
   dependencies: WorkerDependencies,
-): Promise<boolean | "DEFERRED"> {
+): Promise<boolean | "DEFERRED" | "CAPACITY_PAUSED"> {
   const queue = dependencies.queue ?? new LifecycleJobQueue(dependencies.db);
   const adapterFactory = dependencies.adapterFactory ?? createPropertyLifecycleAdapter;
   const job = await queue.claim(workerId);
@@ -298,6 +301,7 @@ export async function runLifecycleWorkerOnce(
     } else if (
       ["SYNC_AGENCY", "DEEP_SYNC_AGENCY", "BOOTSTRAP_AGENCY"].includes(job.job_type)
     ) {
+      if (dependencies.capacityPaused) throw new LifecycleCapacityPause();
       await executeAgencySync(
         dependencies.db,
         job,
@@ -328,7 +332,9 @@ export async function runLifecycleWorkerOnce(
     return true;
   } catch (error) {
     await queue.fail(job, workerId, error);
-    if (error instanceof Error && error.message.includes("POST_EXIT_FRESH_HEALTHY_SCAN_REQUIRED")) {
+    const deferral = lifecycleDeferralReason(error);
+    if (deferral === "capacity") return "CAPACITY_PAUSED";
+    if (deferral === "evidence") {
       console.info(JSON.stringify({action:"waiting-for-source-evidence",jobId:job.id,agencyId:job.agency_id}));
       return "DEFERRED";
     }

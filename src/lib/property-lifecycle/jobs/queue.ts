@@ -15,6 +15,19 @@ export const LIFECYCLE_JOB_TYPES = [
 ] as const;
 
 export type LifecycleJobType = (typeof LIFECYCLE_JOB_TYPES)[number];
+export class LifecycleCapacityPause extends Error {
+  constructor() {
+    super("Sincronizzazione del mercato in pausa: Supabase ha raggiunto la soglia di sicurezza di 475 MB.");
+  }
+}
+
+export function lifecycleDeferralReason(error: unknown): "capacity" | "evidence" | null {
+  if (!(error instanceof Error)) return null;
+  if (error instanceof LifecycleCapacityPause || /^Database capacity safeguard: \d+ bytes\./.test(error.message)) return "capacity";
+  if (error.message.includes("POST_EXIT_FRESH_HEALTHY_SCAN_REQUIRED")) return "evidence";
+  return null;
+}
+
 export function lifecycleRetryDelayMs(attempts:number,error:unknown):number {
   const normal=Math.min(900,15*2**Math.max(0,attempts-1))*1000;
   const retryAfter=error instanceof Error && "retryAfterMs" in error ? Number(error.retryAfterMs) : 0;
@@ -145,13 +158,15 @@ export class LifecycleJobQueue {
     workerId: string,
     errorValue: unknown,
   ): Promise<void> {
-    if (errorValue instanceof Error && errorValue.message.includes("POST_EXIT_FRESH_HEALTHY_SCAN_REQUIRED")) {
-      // Waiting for evidence is not a failed attempt. A blocked source must not
-      // turn every pending exit into a dead letter before the next scheduled scan.
+    const deferral = lifecycleDeferralReason(errorValue);
+    if (deferral) {
+      // A paused job keeps its retry budget and can resume after the condition clears.
       const { data, error } = await this.db.from("lifecycle_jobs").update({
         status: "RETRY", attempts: Math.max(0, job.attempts - 1),
         run_after: new Date(Date.now() + 3_600_000).toISOString(), lease_expires_at: null,
-        last_error: { message: "In attesa di una nuova scansione completa e sana della fonte.", waitingForEvidence: true },
+        last_error: deferral === "capacity"
+          ? { message: new LifecycleCapacityPause().message, waitingForCapacity: true }
+          : { message: "In attesa di una nuova scansione completa e sana della fonte.", waitingForEvidence: true },
       }).eq("id", job.id).eq("worker_id", workerId).eq("status", "RUNNING").select("id");
       throwQueueError(error);
       if (!data?.length) throw new Error(`Worker ${workerId} no longer owns lifecycle job ${job.id}.`);

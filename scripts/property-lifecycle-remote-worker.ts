@@ -5,7 +5,7 @@ import { appendFile } from "node:fs/promises";
 
 import { createClient, type SupabaseClient } from "@supabase/supabase-js";
 
-import { LifecycleJobQueue, type LifecycleJobType } from "../src/lib/property-lifecycle/jobs/queue";
+import { LifecycleCapacityPause, LifecycleJobQueue, type LifecycleJobType } from "../src/lib/property-lifecycle/jobs/queue";
 import { AgencySourceUnavailable, runLifecycleWorkerOnce } from "../src/lib/property-lifecycle/jobs/worker";
 import { enqueueDueKnownMarketVerifiers } from "../src/lib/property-lifecycle/external/scheduling";
 
@@ -123,11 +123,12 @@ async function drain(db: SupabaseClient): Promise<void> {
   let executed = 0;
   let failed = 0;
   let deferred = 0;
+  let capacityPaused = 0;
   const unavailable: string[] = [];
-  while (executed+failed+deferred+unavailable.length < maxJobs && Date.now() < deadline) {
-    let didWork: boolean | "DEFERRED";
+  while (executed+failed+deferred+capacityPaused+unavailable.length < maxJobs && Date.now() < deadline) {
+    let didWork: Awaited<ReturnType<typeof runLifecycleWorkerOnce>>;
     try {
-      didWork = await runLifecycleWorkerOnce(workerId, { db });
+      didWork = await runLifecycleWorkerOnce(workerId, { db, capacityPaused: capacityPaused > 0 });
     } catch (error) {
       if (error instanceof AgencySourceUnavailable) {
         unavailable.push(error.message);
@@ -140,16 +141,21 @@ async function drain(db: SupabaseClient): Promise<void> {
       continue;
     }
     if (!didWork) break;
+    if (didWork === "CAPACITY_PAUSED") {
+      if (capacityPaused === 0) console.warn(`::warning::${new LifecycleCapacityPause().message}`);
+      capacityPaused += 1;
+      continue;
+    }
     if(didWork === "DEFERRED"){deferred+=1;continue;}
     executed += 1;
     console.error(`[drain] job ${executed} completato`);
   }
   console.info(
-    JSON.stringify({ action: "drain", workerId, executed, failed, deferred, unavailable: unavailable.length, exhausted: executed+failed+deferred+unavailable.length >= maxJobs }),
+    JSON.stringify({ action: "drain", workerId, executed, failed, deferred, capacityPaused, unavailable: unavailable.length, exhausted: executed+failed+deferred+capacityPaused+unavailable.length >= maxJobs }),
   );
   if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY,
-    `## Ciclo di raccolta\n\n- Job completati: ${executed}\n- Errori operativi: ${failed}\n- Job rinviati: ${deferred}\n- Fonti con accesso limitato: ${unavailable.length}\n${unavailable.map(message=>"- "+message).join("\n")}\n`);
-  if(failed>0 || (!executed&&unavailable.length>0))process.exitCode=1;
+    `## Ciclo di raccolta\n\n- Job completati: ${executed}\n- Errori operativi: ${failed}\n- Job in attesa di evidenze: ${deferred}\n- Job rinviati per spazio su Supabase: ${capacityPaused}\n- Fonti con accesso limitato: ${unavailable.length}\n${unavailable.map(message=>"- "+message).join("\n")}\n${capacityPaused > 0 ? "\n**Mercato in pausa.** I job rinviati saranno riprovati automaticamente quando ci sarà spazio.\n" : ""}`);
+  if(failed>0 || (!executed&&!capacityPaused&&unavailable.length>0))process.exitCode=1;
 }
 
 async function main(): Promise<void> {
