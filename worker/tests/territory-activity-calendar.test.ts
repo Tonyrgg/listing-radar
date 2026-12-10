@@ -69,11 +69,17 @@ describe('activity-driven queue results',()=>{
   expect(Object.keys(oldRun.imports??{})).toHaveLength(1);expect(Object.keys(oldRun.skipped??{})).toHaveLength(0);expect(Object.keys(oldRun.followUps??{})).toHaveLength(1);
   expect(Object.values(historical.virtualActivities??{})).toHaveLength(1);
  });
- it('skips an unchanged person save while keeping every property and activity verification',async()=>{
+ it('skips an unchanged person save while still applying an independent property correction',async()=>{
   const{store,keys}=await setup();let saves=0;
   class CountWrites extends SimulationProvider{override async port(){const port=await super.port(),overwrite=port.overwritePerson.bind(port);port.overwritePerson=async(...args)=>{saves++;return overwrite(...args);};return port;}}
-  const app=new TerritoryApplication(store,new CountWrites(store,0));await app.enqueue(keys);await app.startQueue(keys,{activityMode:'plain'});await app.waitForIdle();
-  expect(saves).toBe(1);expect(Object.keys(store.read().runs.at(-1)!.imports??{})).toHaveLength(2);
+  const app=new TerritoryApplication(store,new CountWrites(store,0));
+  const correctedAddress = app.unitDetail(keys[1]!).source.fullAddress + ' Piano 1';
+  await app.correct(keys[1]!,{address:correctedAddress},'');
+  await app.enqueue(keys);await app.startQueue(keys,{activityMode:'plain'});await app.waitForIdle();
+  const state=store.read(), run=state.runs.at(-1)!;
+  expect(saves).toBe(1);expect(Object.keys(run.imports??{})).toHaveLength(2);
+  expect(state.virtualCrm[run.imports![keys[1]!]!.crmId]?.fullAddress).toBe(correctedAddress);
+  expect(runActivitySummary(state,run)).toMatchObject({created:1,coveredClient:1});
  });
  it('updates new contact data even when no second activity is required for that client',async()=>{
   const{store,app,keys}=await setup();const source=app.unitDetail(keys[1]!).source;
@@ -106,15 +112,18 @@ describe('activity-driven queue results',()=>{
   const app=new TerritoryApplication(store,new Guarded(store,0));await app.enqueue([keys[0]!]);await app.startQueue([keys[0]!],{activityMode:'plain'});await app.waitForIdle();
   expect(Object.values(store.read().virtualActivities??{})).toHaveLength(0);expect(runActivitySummary(store.read(),store.read().runs.at(-1)!)).toMatchObject({coveredClient:1,created:0});
  });
- it('updates both properties and their owners but inserts only one activity for their client',async()=>{
+ it('settles an already covered client without a redundant property or a second activity',async()=>{
   const{store,app,keys}=await setup();await app.enqueue(keys);
   expect(app.previewQueueActivities(keys,{activityMode:'plain'})).toMatchObject({properties:2,candidateActivities:1,consolidated:1});
   await app.startQueue(keys,{activityMode:'plain'});await app.waitForIdle();
   const state=store.read(),run=state.runs.at(-1)!;
-  expect(run.imports&&Object.keys(run.imports)).toHaveLength(2);
+  expect(Object.keys(run.imports??{})).toEqual([keys[0]]);
+  expect(Object.keys(run.dailyCovered??{})).toEqual([keys[1]]);
   expect(Object.values(state.virtualActivities??{})).toHaveLength(1);
   expect(runActivitySummary(state,run)).toMatchObject({created:1,coveredClient:1,coveredProperty:0,unconfirmed:0});
-  expect(keys.every(key=>Boolean(state.units[key]!.crmId))).toBe(true);
+  expect(state.units[keys[0]!]!.crmId).toBeTruthy();
+  expect(state.units[keys[1]!]!.crmId).toBeNull();
+  expect(state.checkpoints[run.applySources![keys[1]!]!.sourcePropertyId]).toBeUndefined();
   expect(Object.keys(state.importQueue??{})).toHaveLength(0);
  });
  it('verifica la quota e le note dei comproprietari anche se l’attività è già coperta',async()=>{

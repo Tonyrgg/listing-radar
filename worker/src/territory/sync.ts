@@ -28,6 +28,18 @@ export function onlineSyncConfig(config: TerritorySyncConfig, approvedUrl: strin
   return config;
 }
 export function territoryDigest(value: unknown): string {
+  const raw = value as Partial<TerritoryState> | null;
+  if (raw?.version === 1 && Array.isArray(raw.streets) && Array.isArray(raw.runs) && raw.units && raw.memories && raw.checkpoints) {
+    const normalized = { ...raw };
+    for (const key of ["virtualActivities", "historicalStreetMappings", "networkBindings", "zones", "savedQueries", "importQueue", "quarantine", "syncConflicts", "history"] as const) {
+      if (normalized[key] && Object.keys(normalized[key]!).length === 0) delete normalized[key];
+    }
+    if (normalized.cloudMemory && !Object.keys(normalized.cloudMemory.people).length && !Object.keys(normalized.cloudMemory.properties).length) delete normalized.cloudMemory;
+    value = normalized;
+  }
+  return digest(value);
+}
+function digest(value: unknown): string {
   const stable = (data: unknown): unknown => Array.isArray(data) ? data.map(stable) : data && typeof data === "object" ? Object.fromEntries(Object.entries(data).sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([k, v]) => [k, stable(v)])) : data;
   return createHash("sha256").update(JSON.stringify(stable(value))).digest("hex");
 }
@@ -60,6 +72,7 @@ export class TerritorySync {
       if (!Number.isSafeInteger(binding.revision) || binding.revision < 0 || typeof binding.localHash !== "string" || !/^[a-f0-9]{64}$/.test(binding.localHash)) throw new Error("Registro di sincronizzazione non valido: conserva gli archivi prima del recupero");
       if (binding.workspaceId !== this.config.workspaceId || binding.ownerId !== this.config.ownerId || binding.profileKind !== this.config.profileKind) throw new Error("La configurazione è cambiata rispetto all'ultima sincronizzazione. Conserva e confronta gli archivi prima di cambiare workspace.");
       if ((this.config.environment === "online" || binding.url) && binding.url !== new URL(this.config.url).origin) throw new Error("Il progetto della memoria è cambiato. Nessun archivio viene sostituito.");
+      if (binding.baseline && digest(binding.baseline) === binding.localHash) binding.localHash = territoryDigest(binding.baseline);
       this.bindingCache = { stamp, value: binding }; return binding;
     }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; return { revision: 0, localHash: "", syncedAt: null }; }

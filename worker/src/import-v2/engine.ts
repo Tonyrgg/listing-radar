@@ -339,7 +339,7 @@ export class ImportV2Engine {
         // These transitions have no effects to recover. After a restart the
         // previous durable checkpoint can replay them before the next write.
         const replayableTransition = this.skipReplayableCheckpoints && !checkpoint.lastError && checkpoint.attempts === 0
-          && (executedStage === "queued" || (executedStage === "people_synced" && !!checkpoint.propertyResolution));
+          && executedStage === "queued";
         checkpoint = await this.executeStage(checkpoint);
         if (checkpoint.stage === "people_resolved" && this.resolvedActivity && !checkpoint.activityWrite?.submittedAt && !checkpoint.activityEvidence) {
           const source = checkpoint.plan!.source;

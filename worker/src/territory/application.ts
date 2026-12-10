@@ -598,8 +598,18 @@ export class TerritoryApplication {
         for (let index = run.handled; index < run.itemKeys.length; index++) {
           const key = run.itemKeys[index]!;
           const planned = run.applySources?.[key];
-          if (run.operation === "apply" && planned?.activity.enabled && (planned.owners.length === 1 || run.settings?.includeCoOwners === false) && !run.unitSettings?.[key] && !this.isPaused()) {
-            const proof = this.store.readProjected(state => state.checkpoints[planned.sourcePropertyId] ? null : dailyClientProof(state, planned, new Date()));
+          if (run.operation === "apply" && run.settings?.importPolicy !== "existing_only" && planned?.activity.enabled
+            && (planned.owners.length === 1 || run.settings?.includeCoOwners === false) && !run.unitSettings?.[key] && !this.isPaused()) {
+            const proof = this.store.readProjected(state => {
+              const unit = state.units[key];
+              if (!unit || state.checkpoints[planned.sourcePropertyId]) return null;
+              const captured = latest(unit).source;
+              if (planned.fullAddress !== captured.fullAddress || planned.category !== captured.category) return null;
+              if (unit.corrections.owners && planned.owners.some(owner => !captured.owners.some(original =>
+                canonicalTaxCode(original.taxCode) === canonicalTaxCode(owner.taxCode) &&
+                original.sharePercentage === owner.sharePercentage && original.rightType === owner.rightType))) return null;
+              return dailyClientProof(state, planned, new Date());
+            });
             if (proof) {
               await this.store.change(state => {
                 const current = state.runs.find(r => r.id === run.id)!;

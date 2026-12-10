@@ -54,7 +54,8 @@ describe("misure import nel percorso operativo V2 locale", () => {
     expect(report).toMatchObject({ records: 11, observedItems: 1, invalidLines: 0, parseClean: true, sampleAvailable: true });
     expect(report.phases.map(p => p.stage).sort()).toEqual(["candidate_lookup", "item_finalize", "queued", "planned", "people_resolved", "people_synced", "property_resolved", "property_synced", "ownerships_synced", "verified", "activity_synced"].sort());
     expect(report.phases.find(p => p.stage === "queued")?.checkpointSaveMs).toBe(0);
-    expect(report.phases.find(p => p.stage === "people_synced")?.checkpointSaveMs).toBe(0);
+    // The resolved property plan is durable before create/update starts.
+    expect(report.phases.find(p => p.stage === "people_synced")?.checkpointSaveMs).toBeGreaterThan(0);
     expect(store.read().runs.at(-1)?.state).toBe("completed");
     const checkpoint = Object.values(store.read().checkpoints)[0]!;
     const revision = store.revision, port = new TerritoryImportStore(store, street.id, runId);

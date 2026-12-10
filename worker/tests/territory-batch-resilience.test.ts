@@ -57,6 +57,7 @@ describe("V2: duplicati e continuita del batch", () => {
     const { store, keys } = await setup(); const seen: Array<ReturnType<TerritoryApplication["snapshot"]>["currentItem"]> = [];
     let app: TerritoryApplication;
     app = new TerritoryApplication(store, new SimulationProvider(store, 0), () => { const current = app.snapshot().currentItem; if (current) seen.push(current); });
+    for (const key of keys.slice(1)) await app.correct(key, { address: app.unitDetail(key).source.fullAddress + " Piano 1" }, "");
     await app.enqueue(keys); await app.startQueue(keys, { activityMode: "killer" }); await app.waitForIdle();
     for (const key of keys) {
       const frames = seen.filter(f => f?.key === key);

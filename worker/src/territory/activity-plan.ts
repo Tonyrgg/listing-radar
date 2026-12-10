@@ -4,6 +4,7 @@ import { unitKey } from "./model.js";
 import { sameCrmRecordId } from "../core/crm-record-id.js";
 import { isDeepStrictEqual } from "node:util";
 import {activityPrimaryOwner,romeDay,validActivityCoverage,verifiedActivityFacts} from '../import-v2/activity-policy.js';
+import { canonicalEmail, canonicalPhone, canonicalTaxCode } from "../import-v2/identity.js";
 
 export function confirmedActivityWork(checkpoint:ImportV2Checkpoint):boolean{
  const e=checkpoint.activityEvidence,source=checkpoint.plan?.source;
@@ -14,12 +15,22 @@ export function confirmedActivityWork(checkpoint:ImportV2Checkpoint):boolean{
 /** Only a verified CRM Task linked to the same exact tax code can settle another queue entry. */
 export function dailyClientProof(state: Readonly<TerritoryState>, source: NonNullable<ImportV2Checkpoint["plan"]>["source"], at: Date) {
   if (!source.activity.enabled || !source.owners.length) return null;
-  const taxCode = activityPrimaryOwner(source.owners).taxCode.trim().toUpperCase();
+  const owner = activityPrimaryOwner(source.owners);
+  const taxCode = canonicalTaxCode(owner.taxCode);
   if (!/^[A-Z0-9]{16}$/.test(taxCode)) return null;
   const day = romeDay(at);
   for (const cp of Object.values(state.checkpoints)) {
     const person = cp.syncedPeople.find(p => p.taxCode === taxCode);
     if (!person || !confirmedActivityWork(cp)) continue;
+    const recorded = cp.plan?.source.owners.find(candidate => canonicalTaxCode(candidate.taxCode) === taxCode);
+    if (!recorded) continue;
+    const knownPhones = new Set(recorded.contacts.phones.map(canonicalPhone));
+    const knownEmails = new Set(recorded.contacts.emails.map(canonicalEmail));
+    const newContact = owner.contacts.phones.map(canonicalPhone).filter(Boolean).some(value => !knownPhones.has(value))
+      || owner.contacts.emails.map(canonicalEmail).filter(Boolean).some(value => !knownEmails.has(value));
+    const newPersonalData = (["fullName", "birthDate", "birthPlace", "birthProvince"] as const)
+      .some(field => owner[field]?.trim() && owner[field]?.trim().toUpperCase() !== recorded[field]?.trim().toUpperCase());
+    if (newContact || newPersonalData) continue;
     const fact = verifiedActivityFacts([cp])[0];
     if (fact?.createdAt === day && sameCrmRecordId(fact.clientId, person.crmPersonId))
       return { activityId: fact.id, clientId: person.crmPersonId, activityDay: day };
