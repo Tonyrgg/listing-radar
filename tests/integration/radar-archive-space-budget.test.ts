@@ -37,6 +37,30 @@ it("prioritizes old photo history and records relation sizes within the same tra
       image_fingerprint_current: expect.any(Number),
       snapshot_observations: expect.any(Number),
     } }]);
+    await db.exec(`
+      create table public.image_fingerprint_archive_groups(id integer);
+      create table public.lifecycle_jobs(status text, lease_expires_at timestamptz);
+      create table public.private_radar_lease(expires_at timestamptz);
+      insert into public.snapshot_observations values
+        (4, '00000000-0000-4000-8000-000000000002', now() - interval '1 day');
+      insert into public.image_fingerprint_current values
+        (4, '00000000-0000-4000-8000-000000000002');
+      create function public.compact_image_fingerprints(p_publication_id uuid, p_limit integer)
+      returns integer language sql as $$
+        select least(count(*)::int,p_limit)
+        from public.snapshot_observations s join public.image_fingerprint_current f on f.snapshot_id=s.id
+        where s.publication_id=p_publication_id and f.publication_id=p_publication_id
+      $$;
+    `);
+    await db.exec(await readFile("supabase/migrations/0121_expand_fingerprint_archive_batches.sql", "utf8"));
+    expect((await db.query("select * from public.fingerprint_compaction_publications(48)")).rows)
+      .toEqual([{ publication_id: "00000000-0000-4000-8000-000000000002" }]);
+    const coldCount = "select public.compact_image_fingerprints('00000000-0000-4000-8000-000000000002',1000) n";
+    expect((await db.query(coldCount)).rows).toEqual([{ n: 1 }]);
+    await db.exec("insert into public.image_fingerprint_archive_groups values (1)");
+    expect((await db.query("select * from public.fingerprint_compaction_publications(48)")).rows).toEqual([]);
+    await db.exec("delete from public.image_fingerprint_archive_groups; insert into public.private_radar_lease values (now() + interval '1 minute')");
+    expect((await db.query(coldCount)).rows).toEqual([{ n: 0 }]);
   } finally {
     await db.close();
   }

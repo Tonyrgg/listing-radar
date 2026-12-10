@@ -25,12 +25,16 @@ in inverno, 05:15 in estate). Il cron originario delle acquisizioni resta distin
 La manutenzione usa un lock su Prisma per evitare due esecuzioni contemporanee e
 registra in Supabase ogni esito in `fingerprint_archive_maintenance_runs`.
 
-Il ciclo ha un budget di 270 secondi: compatta un numero limitato di osservazioni,
-trasferisce nuovi gruppi, verifica il backup, conferma lotti da 25 e recupera lo
-spazio fisico della coda soltanto se questa è vuota. `remaining` riporta lavori
+Il ciclo ha un budget di 270 secondi. Compatta al massimo 8.000 osservazioni
+di 48 pubblicazioni, partendo dalle più ricche di storico. Conserva su Supabase
+le impronte degli ultimi sette giorni e dell’ultimo snapshot di ogni pubblicazione.
+Trasferisce fino a 250 gruppi per operazione e verifica il backup prima di
+confermare lotti da 50. Recupera lo spazio fisico della coda quando questa è vuota.
+`remaining` riporta lavori
 residui, ripresi al ciclo successivo; SUCCEEDED indica un ciclo concluso, non
-l'assenza assoluta di lavori residui. Se una sincronizzazione è in corso, la fase
-di compattazione viene saltata. La protezione Supabase a 475 MB resta attiva.
+l'assenza assoluta di lavori residui. Se una raccolta è in corso o la coda dei
+gruppi contiene ancora dati, il ciclo non aggiunge nuove osservazioni alla coda.
+La protezione Supabase a 475 MB resta attiva.
 
 Backup nel bucket **privato** `radar-archive-backups`: blocchi gzip identificati dal
 contenuto, manifest quotidiani, rilettura e verifica prima della conferma. I blocchi
