@@ -41,3 +41,45 @@ it("prioritizes old photo history and records relation sizes within the same tra
     await db.close();
   }
 });
+
+it("pairs capacity measurements with collection attempts and Prisma transfers", async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`
+      create role anon;
+      create role authenticated;
+      create table public.radar_capacity_samples(
+        checked_at timestamptz primary key default clock_timestamp(), bytes bigint, phase text
+      );
+      create table public.lifecycle_jobs(id uuid, job_type text, status text, attempts integer);
+      create table public.fingerprint_archive_maintenance_runs(id uuid, status text);
+    `);
+    await db.exec(await readFile("supabase/migrations/0119_radar_capacity_operation_samples.sql", "utf8"));
+    await db.exec(`
+      insert into public.lifecycle_jobs values
+        ('00000000-0000-4000-8000-000000000001', 'SYNC_AGENCY', 'QUEUED', 0),
+        ('00000000-0000-4000-8000-000000000002', 'SYNC_ALL', 'QUEUED', 0);
+      update public.lifecycle_jobs set status = 'RUNNING', attempts = 1;
+      update public.lifecycle_jobs set status = 'RUNNING';
+      update public.lifecycle_jobs set status = 'RETRY';
+      update public.lifecycle_jobs set status = 'RUNNING', attempts = 2;
+      update public.lifecycle_jobs set status = 'SUCCEEDED';
+      insert into public.fingerprint_archive_maintenance_runs values
+        ('00000000-0000-4000-8000-000000000003', 'RUNNING');
+      update public.fingerprint_archive_maintenance_runs set status = 'SUCCEEDED';
+    `);
+    const { rows } = await db.query(
+      "select operation_type, operation_attempt, operation_status, phase from public.radar_capacity_samples order by checked_at",
+    );
+    expect(rows).toEqual([
+      { operation_type: "SYNC_AGENCY", operation_attempt: 1, operation_status: "RUNNING", phase: "before" },
+      { operation_type: "SYNC_AGENCY", operation_attempt: 1, operation_status: "RETRY", phase: "after" },
+      { operation_type: "SYNC_AGENCY", operation_attempt: 2, operation_status: "RUNNING", phase: "before" },
+      { operation_type: "SYNC_AGENCY", operation_attempt: 2, operation_status: "SUCCEEDED", phase: "after" },
+      { operation_type: "PRISMA_FINGERPRINT_ARCHIVE", operation_attempt: null, operation_status: "RUNNING", phase: "before" },
+      { operation_type: "PRISMA_FINGERPRINT_ARCHIVE", operation_attempt: null, operation_status: "SUCCEEDED", phase: "after" },
+    ]);
+  } finally {
+    await db.close();
+  }
+});
