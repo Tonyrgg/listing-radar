@@ -3,6 +3,7 @@ import { labelIcons } from "./icons.js";
 import { isBrowserWarning } from "./toast.js";
 import { unitHeadingHtml, unitRecordHtml } from "./unit-card.js";
 import { unitTableHtml } from "./unit-table.js";
+import { wireOwnerCopy } from "./unit-owners.js";
 /* Explicit combinations over acquired records. The main process revalidates every selection. */
 export function createQueryPanel(context) {
   const { api, escape, feedback } = context, $ = id => document.getElementById(id);
@@ -131,6 +132,7 @@ export function createQueryPanel(context) {
     panel.lastElementChild.remove();
     panel.insertAdjacentHTML("beforeend", unitHeadingHtml(unit, escape) + unitRecordHtml(unit, { escape, date, detailsOnly: true, editDisabled: true }) +
       '<div class="actions"><button id="q-unit-street">Apri nella scheda della via</button></div>');
+    wireOwnerCopy(panel, { api, feedback, safe: safely });
     if (!unit.streetIds.length) $("q-unit-street").disabled = true;
     $("q-unit-street").onclick = safely(async () => { closeDetail(); await context.openUnit(unit); });
     const matches = unit.source.owners.filter(owner => {

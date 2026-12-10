@@ -590,7 +590,7 @@ export class ImportV2Engine {
           if (property.cadastralNotes === undefined || expected.value !== current) {
             throw new ImportV2Error("Riepilogo dei comproprietari non confermato in Note catasto", "verification_failed", { retryable: true });
           }
-          cadastralOwnerNotes = { ...ownerNotes, omitted: expected.omitted };
+          cadastralOwnerNotes = { ...ownerNotes, omitted: expected.omitted, includedOwnerKeys: expected.includedOwnerKeys };
         }
         return { ...checkpoint,
           ...(cadastralOwnerNotes ? { cadastralOwnerNotes } : {}),

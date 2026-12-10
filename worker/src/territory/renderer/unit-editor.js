@@ -1,5 +1,8 @@
+import { wireOwnerCopy } from "./unit-owners.js";
+
 /* Every view edits the canonical unit; queue entries never contain editable copies. */
 export function wireUnitEditors(root, units, context) {
+  wireOwnerCopy(root, context);
   root.querySelectorAll('[data-edit]').forEach(form => {
     form.oninput = () => context.markDirty(form);
     form.onsubmit = context.safe(async event => {

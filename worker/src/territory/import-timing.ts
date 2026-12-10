@@ -82,8 +82,7 @@ function validRow(row: unknown): row is ImportTiming {
 const percentile = (values: number[], fraction: number) => values.length ? [...values].sort((a, b) => a - b)[Math.max(0, Math.ceil(values.length * fraction) - 1)]! : null;
 const sumMs = (rows: ImportTiming[], field: keyof Timing) => Number(rows.reduce((sum, row) => sum + row[field], 0).toFixed(3));
 
-/** Read-only report. Missing, malformed and conflicting evidence is never presented as a clean sample. */
-export async function importTimingReport(filename: string, runId?: string) {
+async function readImportTimings(filename: string, runId?: string) {
   const records = new Map<string, ImportTiming>();
   let invalidLines = 0, duplicates = 0, conflicts = 0;
   const lines = createInterface({ input: createReadStream(filename, { encoding: "utf8" }), crlfDelay: Infinity });
@@ -97,6 +96,30 @@ export async function importTimingReport(filename: string, runId?: string) {
     if (prior) { if (JSON.stringify(prior) === JSON.stringify(row)) duplicates++; else conflicts++; continue; }
     records.set(row.id, row);
   }
+  return { records, invalidLines, duplicates, conflicts };
+}
+
+export async function slowestImportPhases(filename: string, runId: string) {
+  const { records, invalidLines, conflicts } = await readImportTimings(filename, runId);
+  if (invalidLines || conflicts) return null;
+  const totals = new Map<string, Map<ImportTiming["executedStage"], number>>();
+  for (const row of records.values()) {
+    const phases = totals.get(row.propertyId) ?? new Map();
+    phases.set(row.executedStage, (phases.get(row.executedStage) ?? 0) + row.durationMs);
+    totals.set(row.propertyId, phases);
+  }
+  const slowest = new Map<string, { stage: ImportTiming["executedStage"]; durationMs: number }>();
+  for (const [propertyId, phases] of totals) {
+    for (const [stage, durationMs] of phases) {
+      if (durationMs > (slowest.get(propertyId)?.durationMs ?? -1)) slowest.set(propertyId, { stage, durationMs });
+    }
+  }
+  return slowest;
+}
+
+/** Read-only report. Missing, malformed and conflicting evidence is never presented as a clean sample. */
+export async function importTimingReport(filename: string, runId?: string) {
+  const { records, invalidLines, duplicates, conflicts } = await readImportTimings(filename, runId);
   const groups = new Map<string, ImportTiming[]>();
   for (const row of records.values()) {
     const key = `${row.executedStage}:${row.event}`;

@@ -40,6 +40,7 @@ export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: strin
       return [oneLine(row.birthPlace), province && "(" + province + ")"].filter(Boolean).join(" ");
     }));
     return {
+      key: taxCode || group[0]!.sourcePersonId,
       main: [names.join(" / "), taxCode, rights.join(" / ")].filter(Boolean).join(" · ") || "?",
       extra: [
         [birthDates.join("/"), birthPlaces.join("/")].filter(Boolean).join(" "),
@@ -50,7 +51,7 @@ export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: strin
   }) };
 }
 
-export function planCadastralOwnerNotes(current: string, block: CadastralOwnerNoteBlock): { value: string; omitted: number } {
+export function planCadastralOwnerNotes(current: string, block: CadastralOwnerNoteBlock): { value: string; omitted: number; includedOwnerKeys?: string[] } {
   const first = current.indexOf(start), last = current.indexOf(end);
   const hasBlock = first !== -1 || last !== -1;
   if (hasBlock && (first < 0 || last < first || current.indexOf(start, first + start.length) !== -1 || current.indexOf(end, last + end.length) !== -1)) {
@@ -64,10 +65,11 @@ export function planCadastralOwnerNotes(current: string, block: CadastralOwnerNo
   if (typeof block === "string" && (prefix + block + suffix).length <= limit) {
     return { value: prefix + block + suffix, omitted: 0 };
   }
-  const rows = typeof block === "string"
+  const rows: CadastralOwnerNoteRows["rows"] = typeof block === "string"
     ? block.slice(start.length, -end.length).trim().split(/\n-{3,}\n/).map(main => ({ main, extra: [] }))
     : block.rows;
-  const lines = rows.map(row => ({ text: row.main, extra: row.extra }));
+  const lines = rows.map(row => ({ text: row.main, extra: row.extra, key: row.key }));
+  const keyed = rows.every(row => row.key);
   const included: typeof lines = [];
   const render = (lines: typeof included) => {
     const omitted = rows.length - lines.length;
@@ -80,14 +82,16 @@ export function planCadastralOwnerNotes(current: string, block: CadastralOwnerNo
       if (render([...included, line]).length <= limit) included.push(line);
     }
   }
-  if (render(included).length > limit) return { value: current, omitted: rows.length };
+  if (render(included).length > limit) return { value: current, omitted: rows.length,
+    ...(keyed ? { includedOwnerKeys: [] } : {}) };
   for (const line of included) {
     for (const extra of line.extra) {
       const candidate = line.text + " · " + extra;
       if (render(included).length + candidate.length - line.text.length <= limit) line.text = candidate;
     }
   }
-  return { value: render(included), omitted: rows.length - included.length };
+  return { value: render(included), omitted: rows.length - included.length,
+    ...(keyed ? { includedOwnerKeys: included.flatMap(row => row.key ? [row.key] : []) } : {}) };
 }
 
 export function mergeCadastralOwnerNotes(current: string, block: CadastralOwnerNoteBlock): string {

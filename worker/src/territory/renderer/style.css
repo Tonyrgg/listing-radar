@@ -417,6 +417,11 @@ h3 {
 .queue-work > .empty-state-icon > .ui-icon { width: 36px; height: 36px; color: var(--lr-ok); }
 .queue-result-count { font-size: 2.5rem; font-weight: var(--lr-weight-strong); font-variant-numeric: tabular-nums; margin: 24px 0; }
 .queue-result-count > span { font-size: var(--lr-text-body); color: var(--lr-ink-2); font-weight: var(--lr-weight-medium); }
+.run-report-scroll { overflow: auto; margin-block: 12px; }
+.run-report-table { width: 100%; min-width: 34rem; border-collapse: collapse; text-align: left; }
+.run-report-table th, .run-report-table td { vertical-align: top; padding: 8px; border-block-end: 1px solid var(--lr-line-quiet); }
+.run-report-table p { margin: 4px 0 0; }
+.queue-report-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 10px; }
 .queue-success-count { color: var(--lr-ok); font-weight: var(--lr-weight-strong); }
 .queue-permanent-note { margin: 0; color: var(--lr-ink-3); font-size: var(--lr-text-meta); line-height: 1.5; }
 .queue-controls { display: flex; justify-content: space-between; align-items: end; gap: 16px; }
@@ -936,6 +941,9 @@ body.operational { grid-template-rows: auto minmax(0, 1fr); }
 .owner-name strong { font-size: var(--lr-text-record); line-height: 1.4; font-weight: var(--lr-weight-strong); }
 .owner-share { white-space: nowrap; font-size: var(--lr-text-meta); color: var(--lr-ink-2); font-variant-numeric: tabular-nums; }
 .owner-details { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 4px; color: var(--lr-ink-3); font-size: var(--lr-text-meta); }
+.unit-owner-facts { display: flex; flex-wrap: wrap; gap: 8px 24px; margin-block: 8px; }
+.unit-owner-facts dt { color: var(--lr-ink-3); font-size: var(--lr-text-meta); }
+.unit-owner-facts dd { margin: 0; overflow-wrap: anywhere; }
 .owner-contacts { margin: 5px 0 0; font-size: var(--lr-text-meta); color: var(--lr-ink-2); }
 .unit-comparison { border-top: 1px solid var(--lr-line-quiet); padding-top: 14px; margin: 6px 0 14px; }
 .unit-import-fact { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 16px; padding: 12px 0; margin-top: 16px; border-block: 1px solid var(--lr-line-quiet); font-size: var(--lr-text-meta); }

@@ -1,3 +1,4 @@
+import { reportControl, wireRunReports } from './run-report.js';
 import { currentImportHtml } from "./current-import.js";
 import { activityModes, activityLabel, activityOptionsHtml } from "./activity-modes.js";
 import { unitTableHtml, sortUnits, nextUnitSort } from './unit-table.js';
@@ -19,7 +20,6 @@ export function createQueuePanel(context) {
   const activityResult = summary => summary ? `<p class="meta">Attività: <strong>${summary.created} inserite e verificate</strong> · ${summary.recovered} salvataggi recuperati · ${summary.coveredProperty||0} già presenti sull’immobile questo mese · ${summary.coveredClient||0} accorpate per cliente nella giornata · ${summary.disabled} non richieste${summary.unconfirmed ? ` · ${summary.unconfirmed} senza prova conservata` : ''}</p>` : '';
   const unresolved=r=>Object.entries(r.skipped||{}).filter(([key])=>!(r.pendingActivitySaves||[]).some(p=>p.key===key));
   const runHeadline=r=>{const a=r.activitySummary||{};return `${(a.created||0)+(a.recovered||0)} attività confermate · ${(a.coveredProperty||0)+(a.coveredClient||0)} già coperte · ${(r.pendingActivitySaves||[]).length} salvataggi da verificare · ${r.handled||0}/${r.total??'?'} immobili esaminati`;};
-  const pendingHtml=r=>(r.pendingActivitySaves||[]).length?`<details class="queue-history"><summary>Salvataggi attività da verificare (${r.pendingActivitySaves.length})</summary><p class="meta">Il conteggio resta distinto dalle attività confermate. Il Worker conserva gli ID e verifica senza ripetere il salvataggio.</p><ul class="runs-list">${r.pendingActivitySaves.map(p=>`<li class="run-item"><strong>${escape(p.address)}</strong><p>${p.acknowledged?'Salvataggio confermato dal CRM; lettura finale da completare.':'Invio registrato; esito ancora da verificare.'}</p></li>`).join('')}</ul></details>`:'';
   let previewVersion=0;
   async function activityPreview() {
     const chosen = data.entries.filter(e => selected.has(e.key) && data.readyKeys.includes(e.key));
@@ -94,24 +94,41 @@ export function createQueuePanel(context) {
     } else if (displayPhase === 'running') {
       body = `<section class="queue-work"><div id="queue-run" class="run-inline"></div><div id="queue-live" data-run="${escape(run.id)}"></div></section>`;
     } else if (displayPhase === 'result') {
-      const successes = Object.keys(result.imports || {}).length, skipped = unresolved(result);
-      body = `<section class="queue-work queue-result"><span class="empty-state-icon">${icon(successes ? 'check' : 'info')}</span><h3>${result.state === 'stopped' ? 'Lavoro interrotto' : 'Lavoro terminato'}</h3><p class="queue-result-count">${successes}<span> / ${result.total} lavorazioni completate</span></p>${skipped.length ? `<details class="queue-history" data-disclosure="queue-skipped"><summary>${skipped.length} ${skipped.length === 1 ? 'immobile accantonato' : 'immobili accantonati'}</summary><p class="meta">Rimossi dalla coda. Dati e checkpoint conservati negli esiti.</p><ul class="runs-list">${skipped.map(([key, issue]) => `<li class="run-item"><strong>${escape(issue.address || data.entries.find(e => e.key === key)?.unit?.source.fullAddress || key)}</strong><p class="queue-card-problem">${escape(issue.reason)}</p></li>`).join('')}</ul></details>` : ''}<p class="meta">${runHeadline(result)}</p>${activityResult(result.activitySummary)}${result.error ? `<p class="queue-card-problem">${escape(result.error)}</p>` : ''}<p class="meta">${data.entries.length ? `${data.entries.length} immobili restano nella coda. Puoi sceglierli, correggerli o rimuoverli.` : 'La coda è vuota.'}</p><button id="queue-return" class="primary">Torna alla coda</button></section>`;
+      const successes = Object.keys(result.imports || {}).length;
+      body = `<section class="queue-work queue-result"><h3>${result.state === 'stopped' ? 'Lavoro interrotto' : 'Lavoro terminato'}</h3>
+        <p class="meta">${date(result.startedAt)} · ${runHeadline(result)}</p>${activityResult(result.activitySummary)}
+        ${successes ? `<p>${successes} schede con esito conservato</p>` : ''}
+        ${result.error ? `<p class="queue-card-problem">${escape(result.error)}</p>` : ''}
+        ${reportControl(result, escape)}<div class="queue-report-actions"><button id="queue-return">Torna alla coda</button></div></section>`;
     } else if (displayPhase === 'review') {
       const chosenRows = data.entries.filter(e => selected.has(e.key) && ready.has(e.key));
       body = `<section class="queue-review"><header><span class="eyebrow">Passaggio 2</span><h3>Controlla ${chosen.length} immobili</h3><p class="meta">Il worker confronta il CRM prima di ogni scrittura. Crea le schede mancanti e aggiorna quelle riconosciute; i casi ambigui vanno in quarantena.</p></header><fieldset class="operation-options" ${busy ? 'disabled' : ''}><legend>Opzioni per i nuovi lavori</legend><div class="operation-fields"><label>Schede da gestire<select id="queue-policy"><option value="create_update">Crea o aggiorna secondo il confronto</option><option value="existing_only">Aggiorna soltanto schede esistenti</option></select></label><label>Attività nel gestionale<select id="queue-activity">${activityOptionsHtml()}</select></label></div><p class="meta">Il proprietario principale e la quota restano nei campi dedicati. I comproprietari acquisiti vanno in Note catasto.</p><p id="queue-activity-hint" class="meta"></p></fieldset>${table(chosenRows,busy)}${pager(chosenRows.length)}</section><footer class="selection-bar queue-selection"><div><strong>${chosen.length} immobili da lavorare</strong><span class="meta">La lavorazione si chiude dopo la verifica dell’attività o della copertura già presente.</span></div><div class="actions"><button id="queue-back">Indietro</button><button id="queue-import" class="primary" ${!chosen.length || busy ? 'disabled' : ''}>${snapshot.origin === 'simulation' ? 'Prova lavorazione' : 'Avvia lavorazione'} (${chosen.length})</button></div></footer>`;
     } else {
       body = data.entries.length ? `<div class="queue-controls"><label class="unit-search-control"><span class="sr-only">Cerca nella coda</span>${icon('search')}<input id="queue-search" type="search" value="${escape(search)}" placeholder="Cerca via, catasto o intestatario"></label><div class="actions"><button id="queue-select-all" ${busy?'disabled':''}>Seleziona tutti</button><button id="queue-clear" class="quiet" ${!selected.size?'disabled':''}>Deseleziona</button></div></div>${scopeBar}${rows.length?table(rows,busy):'<div class="empty-state"><h3>Nessun risultato</h3><p>Cambia la ricerca.</p></div>'}${pager(rows.length)}<footer class="selection-bar queue-selection"><div><strong>${chosen.length} immobili selezionati${hiddenSelection?' · '+hiddenSelection+' fuori dalla ricerca':''}</strong></div><div class="actions"><button id="queue-remove-selected" class="quiet" ${!chosen.length||busy?'disabled':''}>Rimuovi selezionati</button><button id="queue-continue" class="primary" ${!chosen.length||busy?'disabled':''}>Continua (${chosen.length})</button></div></footer>` : `<div class="empty-state queue-empty"><h3>La coda è vuota</h3><p>Aggiungi gli immobili dalla scheda di una via o dalle query.</p></div>`;
     }
-    root.innerHTML = `<section id="queue-content" class="queue-content" data-phase="${displayPhase}"><header class="queue-heading"><div><h2>${({selection:'Seleziona gli immobili',review:'Controlla la selezione',running:'Lavorazione in corso',result:'Esito del lavoro'})[displayPhase] || 'Coda immobili'}</h2><p class="meta">${data.entries.length} immobili · ${data.readyKeys.length} pronti${data.entries.length-data.readyKeys.length?' · '+(data.entries.length-data.readyKeys.length)+' da verificare':''}</p></div><details class="queue-tools" data-disclosure="queue-tools"><summary>${icon('settings')}Strumenti</summary><div class="queue-tools-menu">${data.entries.length&&displayPhase==='selection'&&!clearConfirmation?`<button id="queue-empty" class="quiet" ${busy?'disabled':''}>Svuota tutta la coda</button>`:''}<details class="queue-history" data-disclosure="queue-history"><summary>Lavori precedenti (${data.runs.length})</summary><ul class="runs-list">${[...data.runs].reverse().slice(0, 10).map(r => `<li class="run-item"><strong>${r.state === 'running' ? 'Lavoro in corso' : r.state === 'stopped' ? 'Lavoro interrotto' : r.state === 'paused' ? 'Lavoro in pausa' : r.state === 'failed' ? 'Lavoro con errore' : 'Lavoro terminato'}</strong><p class="meta">${date(r.startedAt)} · ${runHeadline(r)}${unresolved(r).length ? ` · ${unresolved(r).length} non completati` : ''}</p>${r.error || unresolved(r).length ? `<details data-disclosure="queue-run-${escape(r.id)}"><summary>Esiti da controllare</summary>${r.error ? `<p class="queue-card-problem">${escape(r.error)}</p>` : ''}<ul class="runs-list">${unresolved(r).map(([key, issue]) => `<li class="run-item"><strong>${escape(issue.address || data.entries.find(e => e.key === key)?.unit?.source.fullAddress || key)}</strong><p class="queue-card-problem">${escape(issue.reason)}</p></li>`).join('')}</ul></details>` : ''}${pendingHtml(r)}</li>`).join('') || '<li class="meta">Nessun lavoro dalla coda.</li>'}</ul></details></div></details></header>${steps}${body}</section>`;
+    const previousRuns = [...data.runs].reverse().filter(r => r.id !== result?.id && r.state !== 'running');
+    const history = previousRuns.length ? `<details class="queue-history" data-disclosure="queue-history">
+      <summary>Lavori precedenti (${previousRuns.length})</summary><ul class="runs-list">${previousRuns.map(r => `<li class="run-item">
+      <strong>${r.state === 'completed' ? 'Lavoro terminato' : 'Lavoro interrotto'}</strong>
+      <p class="meta">${date(r.startedAt)} · ${runHeadline(r)}${unresolved(r).length ? ` · ${unresolved(r).length} non completati` : ''}</p>
+      ${r.error ? `<p class="queue-card-problem">${escape(r.error)}</p>` : ''}${reportControl(r, escape)}</li>`).join('')}</ul></details>` : '';
+    root.innerHTML = `<section id="queue-content" class="queue-content" data-phase="${displayPhase}"><header class="queue-heading">
+      <div><h2>${({selection:'Seleziona gli immobili',review:'Controlla la selezione',running:'Lavorazione in corso',result:'Esito del lavoro'})[displayPhase]}</h2>
+      <p class="meta">${data.entries.length} immobili · ${data.readyKeys.length} pronti${data.entries.length-data.readyKeys.length?' · '+(data.entries.length-data.readyKeys.length)+' da verificare':''}</p></div>
+      ${data.entries.length && displayPhase === 'selection' && !clearConfirmation ? `<button id="queue-empty" class="quiet" ${busy?'disabled':''}>Svuota tutta la coda</button>` : ''}
+      </header>${steps}${body}${history}</section>`;
     root.querySelector('.queue-heading').insertAdjacentHTML('beforeend','<button id="queue-open-browser" class="quiet">Apri Chrome di lavoro</button>');
-    const followUpHtml=r=>Object.keys(r.followUps||{}).length?`<details class="queue-history"><summary>Attività concluse, altri dati da verificare (${Object.keys(r.followUps).length})</summary><ul>${Object.values(r.followUps).map(issue=>`<li><strong>${escape(issue.address||'Immobile')}</strong><p>${escape(issue.reason)}</p></li>`).join('')}</ul></details>`:'';
-    if(result)root.querySelector('.queue-result')?.insertAdjacentHTML('beforeend',pendingHtml(result)+followUpHtml(result));
-    const history=root.querySelector('[data-disclosure="queue-history"]');
-    for(const previous of data.runs){
-      history?.insertAdjacentHTML('beforeend',followUpHtml(previous));
-      if(Object.keys(previous.skipped||{}).length)history?.insertAdjacentHTML('beforeend',`<button class="quiet" data-requeue-run="${escape(previous.id)}" ${busy?'disabled':''}>Riprepara i casi da verificare · ${date(previous.startedAt)}</button>`);
-    }
-    root.querySelectorAll('[data-requeue-run]').forEach(button=>{button.onclick=context.safe(async()=>{const previous=data.runs.find(r=>r.id===button.dataset.requeueRun);await api.enqueue({keys:Object.keys(previous?.skipped||{})});await context.refresh();});});
+    wireRunReports(root, { ...context, busy, onRetry: async runId => {
+      if (!guard()) return;
+      const keys = await api.prepareRunRetry(runId);
+      workId = null;
+      selected = new Set(keys);
+      settings = { ...settings, activityMode: 'none' };
+      phase = 'review';
+      page = 0;
+      await context.refresh();
+      feedback(`${keys.length} immobili pronti da riprendere con il piano conservato.`);
+    } });
     $('queue-open-browser').onclick=context.safe(async()=>{await api.openBrowser();feedback('Chrome di lavoro aperto.');});
     if ($('queue-empty')) $('queue-empty').onclick = () => { if (!guard()) return; clearTimeout(searchTimer); clearConfirmation = { revision: data.revision, count: data.entries.length }; render(); $('queue-empty-cancel').focus(); };
     if ($('queue-empty-cancel')) $('queue-empty-cancel').onclick = () => { clearConfirmation = null; render(); $('queue-empty')?.focus(); };

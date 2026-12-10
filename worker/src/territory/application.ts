@@ -3,6 +3,7 @@ import {crmRecordKind} from "../import-v2/record-protection.js";
 import {confirmedActivityWork,dailyClientProof,freezeRunImport} from './activity-plan.js';
 import { compareSourceProperties, unitPosition } from "./unit-order.js";
 import { performance } from "node:perf_hooks";
+import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { ImportV2Engine } from "../import-v2/engine.js";
 import { failureFromError } from "../import-v2/errors.js";
@@ -26,7 +27,8 @@ import { buildCadastralKey } from "../core/normalize.js";
 import { queueStreet, queueLocked, settleQueueImport, pendingUnitImport } from "./import-queue.js";
 import { sisterStreetSettingsSchema } from "./sister-street-settings.js";
 import { canEnableQueuedActivity, runActivitySummary, pendingRunActivities } from "./activity-plan.js";
-import { recordCandidateLookupTiming, recordItemTiming } from "./import-timing.js";
+import { IMPORT_TIMING_FILE, recordCandidateLookupTiming, recordItemTiming, slowestImportPhases } from "./import-timing.js";
+import { recoverableRunKeys, runReportRows } from "./run-report.js";
 import {planActivityCandidates} from '../import-v2/activity-policy.js';
 
 const now = () => new Date().toISOString();
@@ -75,9 +77,36 @@ export class TerritoryApplication {
     }).sort((a, b) => a.addedAt.localeCompare(b.addedAt));
     return { revision: this.store.revision, entries, readyKeys: entries.filter(e => !e.problem && !e.locked).map(e => e.key), runs: state.runs.filter(r => r.operation === "apply" && (r.queueEntryIds || ["paused", "failed"].includes(r.state)) && r.origin === this.origin).slice(-30).map(r => ({ ...publicRun(r), activitySummary: runActivitySummary(state, r), pendingActivitySaves:pendingRunActivities(state,r) })) };
   }
-  async enqueue(keys: string[], preferredStreet?: string) {
+  private recoverableKeys(state: TerritoryState, runId: string) {
+    const run = state.runs.find(candidate => candidate.id === runId && candidate.operation === "apply" && candidate.origin === this.origin);
+    if (!run) throw new Error("Lavorazione non disponibile");
+    return { run, keys: this.hasActiveRun ? [] : recoverableRunKeys(state, run, (key, source) => this.provider.canWrite(key, source)) };
+  }
+  async runReport(runId: string, page: number) {
+    const pageSize = 25;
+    const { rows, count, retryCount } = this.store.readProjected(state => {
+      const { run, keys } = this.recoverableKeys(state, runId);
+      return { rows: runReportRows(state, run, new Set(keys)).slice(page * pageSize, (page + 1) * pageSize),
+        count: run.itemKeys.length, retryCount: keys.length };
+    });
+    const timings = await slowestImportPhases(path.join(this.store.diagnosticsDirectory, IMPORT_TIMING_FILE), runId).catch(() => null);
+    return { count, retryCount, pageSize, rows: rows.map(({ sourceId, ...row }) => ({
+      ...row, slowest: sourceId ? timings?.get(sourceId) ?? null : null,
+    })) };
+  }
+  async prepareRunRetry(runId: string) {
+    const keys = this.store.readProjected(state => this.recoverableKeys(state, runId).keys);
+    if (!keys.length) throw new Error("Non ci sono più immobili da riprendere da un checkpoint");
+    await this.enqueue(keys, undefined, runId);
+    return keys;
+  }
+  async enqueue(keys: string[], preferredStreet?: string, retryRunId?: string) {
     if (!keys.length || keys.length > 10000) throw new Error("Seleziona gli immobili da aggiungere alla coda");
     const count = await this.store.change(state => {
+      if (retryRunId) {
+        const allowed = new Set(this.recoverableKeys(state, retryRunId).keys);
+        if (keys.some(key => !allowed.has(key))) throw new Error("Gli esiti sono cambiati. Riapri il riepilogo prima di riprovare.");
+      }
       let count = 0;
       const work = propertyWorkIndex(state);
       for (const key of new Set(keys)) {
@@ -356,6 +385,20 @@ export class TerritoryApplication {
       return this.presentUnit(unit, state);
     });
   }
+  ownerClipboardText(key: string, ownerId: string) {
+    return this.store.readProjected(state => {
+      const unit = state.units[key];
+      const owner = unit && effectiveSource(unit).owners.find(candidate => candidate.sourcePersonId === ownerId);
+      if (!owner) throw new Error("Intestatario non disponibile nella scheda aggiornata");
+      const rights = owner.ownershipParts?.length
+        ? owner.ownershipParts.map(part => [part.rightType, part.shareOriginal].filter(Boolean).join(" ")).join(" | ")
+        : [owner.rightType, owner.sharePercentage == null ? "" : `${owner.sharePercentage}%`].filter(Boolean).join(" ");
+      return [
+        owner.fullName, owner.taxCode, rights, [owner.birthDate, owner.birthPlace, owner.birthProvince].filter(Boolean).join(" "),
+        owner.contacts?.phones?.join(" · "), owner.contacts?.emails?.join(" · "),
+      ].filter(Boolean).join("\n");
+    });
+  }
   private presentUnit(unit: Unit, state: TerritoryState, work = propertyWorkIndex(state)) {
     const source = effectiveSource(unit);
     const activityCheckpoint=state.checkpoints[source.sourcePropertyId];
@@ -365,7 +408,12 @@ export class TerritoryApplication {
     catch (error) { writePending = true; writeIssue = (error as Error).message; }
     const lastActivityDay = work.activity.get(unit.key) ?? null;
     const activityAge = importAge(lastActivityDay);
-    return { ...unit, lastActivityDay, activityAge, recentActivity: activityAge.tone === "recent", activityVerified,activityVerifiedAt:activityVerified?activityCheckpoint!.updatedAt:null, cloud: { property: state.cloudMemory?.properties[unit.key] ?? null, people: source.owners.map(o => ({ taxCode: o.taxCode, fullName: o.fullName, evidence: state.cloudMemory?.people[canonicalTaxCode(o.taxCode)] ?? null })) }, source, position: unitPosition(source), origin: latest(unit).origin, canWrite: this.provider.canWrite(unit.key, source), memory: unitMemory(unit), writePending, writeIssue };
+    const notes = activityCheckpoint?.cadastralOwnerNotes;
+    const ownerNotes = notes?.omitted === undefined ? null : {
+      omitted: notes.omitted, primaryTaxCode: notes.primaryTaxCode, included: notes.includedOwnerKeys ?? null,
+      planned: notes.compactBlock?.rows.flatMap(row => row.key ? [row.key] : []) ?? [],
+    };
+    return { ...unit, ownerNotes, lastActivityDay, activityAge, recentActivity: activityAge.tone === "recent", activityVerified,activityVerifiedAt:activityVerified?activityCheckpoint!.updatedAt:null, cloud: { property: state.cloudMemory?.properties[unit.key] ?? null, people: source.owners.map(o => ({ taxCode: o.taxCode, fullName: o.fullName, evidence: state.cloudMemory?.people[canonicalTaxCode(o.taxCode)] ?? null })) }, source, position: unitPosition(source), origin: latest(unit).origin, canWrite: this.provider.canWrite(unit.key, source), memory: unitMemory(unit), writePending, writeIssue };
   }
   queryCatalog() { return this.store.readProjected(queryCatalog); }
   query(input: unknown, limit = 100) {

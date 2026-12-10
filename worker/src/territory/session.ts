@@ -1,7 +1,7 @@
 import { comparePinUnit } from './pin-candidates.js';
 import { createClient } from '@supabase/supabase-js';
 import { fetchWorkerNews, matchNewsPins, newsCivic } from './news-pins.js';
-import { dialog, ipcMain, shell, type BrowserWindow, type WebContents } from "electron";
+import { clipboard, dialog, ipcMain, shell, type BrowserWindow, type WebContents } from "electron";
 import { readFile, writeFile, rename, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { z } from "zod";
@@ -381,6 +381,15 @@ export async function openTerritorySession(options: TerritorySessionOptions) {
     handle("queue-clear", value => { const v = z.object({ revision: z.number().int().nonnegative() }).strict().parse(value); return application.clearQueue(v.revision); });
     handle("quarantine", () => application.quarantineList());
     handle("unit-detail", value => application.unitDetail(id.parse(value)));
+    handle("run-report", value => {
+      const v = z.object({ runId: id, page: z.number().int().min(0).max(400) }).strict().parse(value);
+      return application.runReport(v.runId, v.page);
+    });
+    handle("run-prepare-retry", value => application.prepareRunRetry(id.parse(value)));
+    handle("copy-unit-owner", value => {
+      const v = z.object({ key: id, ownerId: id }).strict().parse(value);
+      clipboard.writeText(application.ownerClipboardText(v.key, v.ownerId));
+    });
     handle("query-catalog", () => {
       const catalog = application.queryCatalog();
       return { ...catalog, owners: catalog.owners.map(({ taxCode, name, properties }) => ({ taxCode, name, properties })) };

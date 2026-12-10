@@ -21,6 +21,38 @@ async function setup(){
  return{store,app,provider,keys};
 }
 describe('activity-driven queue results',()=>{
+ it('reports the slow phase and only prepares recoverable checkpoints with their original plan', async () => {
+  const { store, keys } = await setup();
+  const key = keys[0]!;
+  let fails = true;
+  class RetryProvider extends SimulationProvider {
+   override async port() {
+    const port = await super.port(), update = port.replaceManagedOwnerships.bind(port);
+    port.replaceManagedOwnerships = (...args) => {
+     if (fails) throw new ImportV2Error('Rilettura temporaneamente indisponibile', 'verification_failed', { retryable: true });
+     return update(...args);
+    };
+    return port;
+   }
+  }
+  const app = new TerritoryApplication(store, new RetryProvider(store, 0), undefined, 0);
+  await app.enqueue([key]);
+  const runId = await app.startQueue([key]);
+  await app.waitForIdle();
+  const report = await app.runReport(runId, 0);
+  expect(report).toMatchObject({ count: 1, retryCount: 1, rows: [{
+   key, status: 'Accantonato', next: 'Riprendi dal passaggio conservato',
+   slowest: { durationMs: expect.any(Number) },
+  }] });
+  const checkpoint = Object.values(store.read().checkpoints)[0]!;
+  expect(await app.prepareRunRetry(runId)).toEqual([key]);
+  fails = false;
+  const resumed = await app.startQueue([key]);
+  await app.waitForIdle();
+  expect(Object.values(store.read().checkpoints)[0]!.itemId).toBe(checkpoint.itemId);
+  expect(await app.runReport(resumed, 0)).toMatchObject({ retryCount: 0, rows: [{ status: 'Scheda verificata senza attività' }] });
+  await expect(app.prepareRunRetry(runId)).rejects.toThrow('Non ci sono più immobili');
+ });
  it('keeps an uncertain secondary relationship open while recording exactly one verified activity',async()=>{
   const{store,keys}=await setup();
   class UncertainOwner extends SimulationProvider{override async port(){const port=await super.port(),replace=port.replaceManagedOwnerships.bind(port);port.replaceManagedOwnerships=async(...args)=>{await replace(...args);throw new ImportV2Error('Soggetto correlato non confermato','verification_failed',{retryable:true});};return port;}}
@@ -103,6 +135,8 @@ describe('activity-driven queue results',()=>{
   expect(property.cadastralNotes).toContain('3331234567 · 0801112222 · luca@example.test · altro@example.test · terzo@example.test');
   expect(property.cadastralNotes).toContain('\nBianchi Laura · BNCLRA86C03A893V · Nuda proprietà 15%');
   expect(property.cadastralNotes!.length).toBeLessThanOrEqual(500);
+  expect(app.unitDetail(keys[1]!).ownerNotes).toMatchObject({ omitted: 0, included: ['VRDLCU82B02A893X', 'BNCLRA86C03A893V'] });
+  expect(app.ownerClipboardText(keys[1]!, 'second-owner')).toContain('Verdi Luca\nVRDLCU82B02A893X');
   expect(Object.values(state.virtualPeople)).toHaveLength(1);
   expect(Object.values(state.virtualActivities??{})).toHaveLength(1);
  });
