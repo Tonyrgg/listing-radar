@@ -1,5 +1,5 @@
 import { RegisterLayout } from "./register-layout";
-import { nextPropertyCheck } from "@/lib/property-lifecycle/read-models/next-check";
+import { nextPropertyCheck, OPPORTUNITY_ACTIONS } from "@/lib/property-lifecycle/read-models/next-check";
 import { displayPropertyAddress } from "@/lib/property-lifecycle/read-models/display-address";
 import {MarketContactSheet, type MarketContactFacts} from "./market-contact-sheet";
 import {RecordTools,TabNotice} from "./workspace-updates";
@@ -39,13 +39,13 @@ function characteristics(row:IntelligenceRow){
 }
 function marketContactFacts(row: IntelligenceRow): MarketContactFacts {
  const text = (value: unknown) => typeof value === "string" ? value.trim() || null : null;
- const floor = row.attributes?.floor;
+ const floor = row.floor_label ?? row.attributes?.floor;
  const coordinates = typeof row.latitude === "number" && Math.abs(row.latitude) <= 90 &&
   typeof row.longitude === "number" && Math.abs(row.longitude) <= 180 ? `${row.latitude}, ${row.longitude}` : null;
  const street = [text(row.street_name), text(row.street_number)].filter(Boolean).join(" ");
  const position = [...new Set([street, row.zone_name, row.locality].filter(Boolean))].join(", ") || null;
  return {
-  owner: text(row.attributes?.ownerName),
+  owner: text(row.owner_name ?? row.attributes?.ownerName),
   civic: text(row.street_number), position, coordinates,
   precision: row.location_precision ? locationPrecisionLabel(row.location_precision) : coordinates ? "Precisione del punto da verificare" : null,
   floor: typeof floor === "number" && Number.isFinite(floor) ? String(floor) : text(floor),
@@ -78,10 +78,11 @@ export function IntelligenceRegister({rows,view,now,photos={},query={}}:{rows:In
     const check=nextPropertyCheck({classification:row.exit_classification,saleStatus:row.sale_status,priceConflict:row.source_price_conflict,precision:row.location_precision,civic:row.street_number,street:row.street_name,preferSister:signals,hasAgency:Boolean(row.agency_id),agencyStart:row.agency_started_at,privateSellerUnknown:Boolean(row.private_source && !row.agency_id && row.private_seller_type!=="private")});
     const actionSource = row.agency_name || (row.private_source ? getSourceLabel(row.private_source) : null);
     const actionDate = check.target === "storico" ? row.sold_at ?? row.sold_observed_at ?? row.classified_at ?? row.last_seen_at : row.last_seen_at;
+    const actionProvenance = [actionDate?formatDate(actionDate):null,actionSource].filter(Boolean).join(" · ");
     return <tr key={row.property_id}>
      {signals?<td data-extra className="lr-table-score"><span className="lr-score-box" data-level={row.opportunity_score!=null&&row.opportunity_score>=60?"high":"normal"} title={"Indice di priorità, non probabilità di vendita"+(row.identifiability_bonus?` · +${row.identifiability_bonus} per informazioni utili a individuare l’immobile`:"")}>{row.opportunity_score==null?"—":formatNumber(Math.round(row.opportunity_score))}</span></td>:null}
      <td className="lr-table-identity"><div className="lr-table-property"><Link href={detailUrl(row.property_id)} aria-label={"Apri "+address}><PropertyThumbnail src={photos[row.property_id]} fallbackSrc={privateGalleryImages([row.private_image_url])[0]} address={address} preview/></Link><div><Link href={detailUrl(row.property_id)} className="lr-table-address" title={address}>{address}</Link><p className="lr-table-secondary" title={signals?(row.reasons??[]).map(opportunityReasonLabel).join(" · "):characteristics(row)}>{signals?(row.reasons??[]).map(opportunityReasonLabel).join(" · ")||"Indizi da verificare":characteristics(row)}</p></div></div></td>
-     <td className="lr-check-cell"><Link href={detailUrl(row.property_id)+"#prossimo-controllo"}>{check.label} <ChevronRight size={13} aria-hidden="true"/></Link><small>{signals?[actionSource,actionDate?formatDate(actionDate):null].filter(Boolean).join(" · ") || "Fonte da verificare":row.location_precision?locationPrecisionLabel(row.location_precision):"Posizione da verificare"}</small></td>
+     <td className="lr-check-cell"><Link href={detailUrl(row.property_id)+"#prossimo-controllo"}>{signals&&row.opportunity_action?OPPORTUNITY_ACTIONS[row.opportunity_action]:check.label} <ChevronRight size={13} aria-hidden="true"/></Link><small title={signals&&actionProvenance?actionProvenance:undefined}>{signals?actionProvenance || "Fonte da verificare":row.location_precision?locationPrecisionLabel(row.location_precision):"Posizione da verificare"}</small></td>
      <td data-extra className="lr-table-zone">{row.zone_name||row.locality||"Da verificare"}</td>
      <td data-label="Prezzo richiesto" className="lr-numeric lr-table-price"><strong>{formatCurrency(row.latest_asking_price)}</strong>{row.source_price_conflict?<p className="lr-table-warning">Fonti discordanti</p>:row.reduction_percent!=null&&row.reduction_percent>0?<p className="lr-table-reduction"><TrendingDown size={12} aria-hidden="true"/> −{formatNumber(row.reduction_percent)}%</p>:null}</td>
      <td data-extra className="lr-numeric">{unitPrice==null?"—":formatNumber(unitPrice)}</td>

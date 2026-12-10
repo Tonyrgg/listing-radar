@@ -1,4 +1,18 @@
-import { parseCivics } from "../buildings/territorial-graph";
+export const OPPORTUNITY_ACTIONS = {
+  civico: "Verifica via o civico",
+  sister: "Confronta con SISTER",
+  esito: "Verifica l’esito",
+  pubblicazioni: "Confronta le pubblicazioni",
+  prezzi: "Confronta i prezzi",
+  venditore: "Identifica il venditore",
+} as const;
+export type OpportunityAction = keyof typeof OPPORTUNITY_ACTIONS;
+export function opportunityAction(value: string | null | undefined): OpportunityAction | null {
+  return value && Object.hasOwn(OPPORTUNITY_ACTIONS, value) ? value as OpportunityAction : null;
+}
+
+// Keep in step with the single-civic check in radar_opportunity_live_archive.
+const singleAddressCivic = /^(?:(?:numero|nro|civico|n)\.?\s*)?[0-9]+(?:\s*\/?\s*[a-z]{1,2})?$/i;
 
 type Facts = {
   classification?: string | null; saleStatus?: string | null; priceConflict?: boolean;
@@ -19,8 +33,7 @@ export function nextPropertyCheck(f: Facts) {
   if (f.priceConflict) return { label: "Confronta i prezzi", detail: "Le fonti riportano importi diversi. Controlla il prezzo e la data di ciascuna pubblicazione.", target: "pubblicazioni" };
   if (f.privateSellerUnknown) return { label: "Identifica il venditore", detail: "Apri la pubblicazione e verifica come si presenta l’inserzionista.", target: "pubblicazioni" };
   const civic = f.civic?.trim();
-  const parsed = civic && f.preferSister ? parseCivics(civic.replace(/^\s*(?:numero|nro|civico|n)\.?\s*/i, "")) : null;
-  const singleCivic = parsed?.state === "EXPLICIT" && parsed.values.length === 1;
+  const singleCivic = Boolean(civic && singleAddressCivic.test(civic));
   const positionUncertain = !f.verifiedPosition && (f.approximateCivic
     || (f.preferSister ? f.precision !== "EXACT_ADDRESS" : !["EXACT_ADDRESS","EXACT_COORDINATES"].includes(f.precision ?? "")));
   if (!civic || positionUncertain || (f.preferSister && (!f.street?.trim() || !singleCivic)))

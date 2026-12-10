@@ -1,6 +1,7 @@
 import {areaBounds,inSavedArea} from "./area-filter";
 import type {GeoJsonGeometry} from "@/lib/map/types";
 import {intelligenceSort} from "./intelligence-sorting";
+import { opportunityAction, type OpportunityAction } from "./next-check";
 import type { SupabaseClient } from "@supabase/supabase-js";
 
 export const INTELLIGENCE_VIEWS = ["mercato", "opportunita", "privati", "usciti", "venduti", "preferiti"] as const;
@@ -12,6 +13,9 @@ export const EXIT_LABELS: Record<string, string> = {
   AGENCY_CHANGED: "Cambio agenzia", UNKNOWN_EXIT: "Uscita senza esito noto",
 };
 export interface IntelligenceRow {
+  opportunity_action?: OpportunityAction;
+  owner_name?: string | null;
+  floor_label?: string | null;
   public_market_date?: string|null;
   public_date_unavailable?:boolean;
   private_seller_type?: string | null; private_source?: string | null; private_image_url?: string | null;
@@ -44,6 +48,7 @@ export interface IntelligenceRow {
   context_building_ids?:string[];context_street_id?:string|null;
 }
 export interface IntelligenceFilters {
+  action?:string;
   favoriteIds?:string[];
   workArea?:string;
   view: IntelligenceView; page: number; sort?:string; direction?:string; query?: string; classification?: string;
@@ -61,8 +66,19 @@ export function marketAgeLabel(firstSeen: string, earliest: string | null, end: 
   if (days == null) return "Anzianità da verificare";
   return publicDate ? `Sul mercato da almeno ${days} giorni` : `Monitorato da ${days} giorni`;
 }
-function intelligenceRequest(db:SupabaseClient,filters:IntelligenceFilters,fields="*") {
-  let request=db.from(filters.view === "privati" ? "radar_private_live_archive" : "radar_property_live_archive").select(fields);
+const registerFields = [
+  "row_id","property_id","address","agency_id","agency_name","agency_started_at","agency_start_exact","agency_start_source",
+  "days_with_agency","drop_count","earliest_market_evidence_at","first_seen_at","last_seen_at","exit_classification","classified_at",
+  "identifiability_bonus","latest_asking_price","locality","opportunity_score","private_image_url","private_seller_type","private_source",
+  "property_state","property_type","reasons","reduction_percent","rooms","sale_status","sold_at","sold_observed_at","source_price_conflict",
+  "street_name","street_number","surface_sqm","zone_name","latitude","longitude","location_precision",
+  "owner_name:attributes->>ownerName","floor_label:attributes->>floor",
+].join(",");
+
+function intelligenceRequest(db:SupabaseClient,filters:IntelligenceFilters) {
+  const opportunities = filters.view === "opportunita";
+  let request=db.from(opportunities ? "radar_opportunity_live_archive" : filters.view === "privati" ? "radar_private_live_archive" : "radar_property_live_archive")
+    .select(opportunities ? registerFields + ",opportunity_action" : registerFields);
   if(filters.view==="preferiti")request=request.in("property_id",filters.favoriteIds?.length?filters.favoriteIds:["00000000-0000-0000-0000-000000000000"]);
   for(const [column,choice] of [["street_number",filters.civic],["street_name",filters.street]] as const){
     if(choice === "yes")request=request.not(column,"is",null).neq(column,"");
@@ -81,7 +97,11 @@ function intelligenceRequest(db:SupabaseClient,filters:IntelligenceFilters,field
   if(filters.publicRecords==='street_recent')request=request.gt('recent_street_count',0);
   if (filters.view === "venduti") request=request.in("exit_classification", ["SOLD_CONFIRMED", "SOLD_PROBABLE"]);
   if (filters.view === "usciti") request=request.in("exit_classification", ["SOLD_CONFIRMED", "SOLD_PROBABLE", "WITHDRAWN", "RELISTED", "AGENCY_CHANGED", "UNKNOWN_EXIT", "MISSING_UNCONFIRMED"]);
-  if (filters.view === "opportunita") request=request.gt("opportunity_score", 0).not("exit_classification", "in", "(SOLD_CONFIRMED,SOLD_PROBABLE)").neq("sale_status", "SOLD_CONFIRMED").neq("agency_role", "OUR_AGENCY");
+  if (opportunities) {
+    request=request.gt("opportunity_score", 0).not("exit_classification", "in", "(SOLD_CONFIRMED,SOLD_PROBABLE)").neq("sale_status", "SOLD_CONFIRMED").neq("agency_role", "OUR_AGENCY");
+    const action = opportunityAction(filters.action);
+    if (action) request = request.eq("opportunity_action", action);
+  }
   if (filters.classification && EXIT_LABELS[filters.classification]) request=request.eq("exit_classification", filters.classification);
   if (filters.query?.trim()) {
     const term=filters.query.trim().replace(/[%_\\,()]/g, "").slice(0,120);
