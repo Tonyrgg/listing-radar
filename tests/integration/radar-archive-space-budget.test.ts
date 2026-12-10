@@ -53,8 +53,10 @@ it("pairs capacity measurements with collection attempts and Prisma transfers", 
       );
       create table public.lifecycle_jobs(id uuid, job_type text, status text, attempts integer);
       create table public.fingerprint_archive_maintenance_runs(id uuid, status text);
+      create table public.private_radar_lease(owner uuid);
     `);
     await db.exec(await readFile("supabase/migrations/0119_radar_capacity_operation_samples.sql", "utf8"));
+    await db.exec(await readFile("supabase/migrations/0120_radar_private_capacity_samples.sql", "utf8"));
     await db.exec(`
       insert into public.lifecycle_jobs values
         ('00000000-0000-4000-8000-000000000001', 'SYNC_AGENCY', 'QUEUED', 0),
@@ -67,6 +69,10 @@ it("pairs capacity measurements with collection attempts and Prisma transfers", 
       insert into public.fingerprint_archive_maintenance_runs values
         ('00000000-0000-4000-8000-000000000003', 'RUNNING');
       update public.fingerprint_archive_maintenance_runs set status = 'SUCCEEDED';
+      insert into public.private_radar_lease values ('00000000-0000-4000-8000-000000000004');
+      update public.private_radar_lease set owner = owner;
+      update public.private_radar_lease set owner = '00000000-0000-4000-8000-000000000005';
+      delete from public.private_radar_lease;
     `);
     const { rows } = await db.query(
       "select operation_type, operation_attempt, operation_status, phase from public.radar_capacity_samples order by checked_at",
@@ -78,6 +84,10 @@ it("pairs capacity measurements with collection attempts and Prisma transfers", 
       { operation_type: "SYNC_AGENCY", operation_attempt: 2, operation_status: "SUCCEEDED", phase: "after" },
       { operation_type: "PRISMA_FINGERPRINT_ARCHIVE", operation_attempt: null, operation_status: "RUNNING", phase: "before" },
       { operation_type: "PRISMA_FINGERPRINT_ARCHIVE", operation_attempt: null, operation_status: "SUCCEEDED", phase: "after" },
+      { operation_type: "PRIVATE_RADAR", operation_attempt: null, operation_status: "RUNNING", phase: "before" },
+      { operation_type: "PRIVATE_RADAR", operation_attempt: null, operation_status: "LEASE_EXPIRED", phase: "after" },
+      { operation_type: "PRIVATE_RADAR", operation_attempt: null, operation_status: "RUNNING", phase: "before" },
+      { operation_type: "PRIVATE_RADAR", operation_attempt: null, operation_status: "LEASE_RELEASED", phase: "after" },
     ]);
   } finally {
     await db.close();
