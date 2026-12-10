@@ -5,7 +5,7 @@ import { cloudActivityEvidence } from "./activity-evidence.js";
 import {readCrmActivityHistory} from './activity-history-reader.js';
 import {activityTaskFragments,mergeTaskFragment,savedActivityIds,taskSnapshot,type TaskFragment} from './activity-records.js';
 import {activityDay} from './activity-policy.js';
-import type {ActivityEvidence,CrmActivitySnapshot} from './model.js';
+import type {ActivityEvidence,CadastralOwnerNoteBlock,CrmActivitySnapshot} from './model.js';
 import {readActivityDetailDom} from './activity-detail-reader.js';
 import {activityResponseText} from './activity-response.js';
 
@@ -2563,7 +2563,7 @@ export class TecnocloudUiV2Port implements TecnocloudV2Port {
   }
 
   /** Restituisce true solo se la scheda e' stata davvero modificata. */
-  private async syncPrimaryOwnership(propertyId: string, desired: OwnershipWrite, current: CrmOwnershipSnapshot | null, note?: string): Promise<boolean> {
+  private async syncPrimaryOwnership(propertyId: string, desired: OwnershipWrite, current: CrmOwnershipSnapshot | null, note?: CadastralOwnerNoteBlock): Promise<boolean> {
     const ownerChanged = !sameCrmRecordId(current?.personId, desired.personId) || !this.sameShare(current?.sharePercentage ?? null, desired.sharePercentage);
     if (!ownerChanged && !note) return false;
     await this.openProperty(propertyId);

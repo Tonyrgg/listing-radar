@@ -99,10 +99,10 @@ describe('activity-driven queue results',()=>{
   const state=store.read(), property=state.virtualCrm[state.units[keys[1]!]!.crmId!]!;
   expect(property.owners).toHaveLength(1);
   expect(property.owners[0]?.sharePercentage).toBe(55);
-  expect(property.cadastralNotes).toContain('Nome e cognome: Verdi Luca\nCodice fiscale: VRDLCU82B02A893X\nQuota: 30%');
-  expect(property.cadastralNotes).toContain('Nome: Luca · Cognome: Verdi\nData di nascita: 02/02/1982\nLuogo di nascita: Bitonto\nProvincia di nascita: BA');
-  expect(property.cadastralNotes).toContain('Telefoni: 3331234567 · 0801112222\nEmail: luca@example.test · altro@example.test · terzo@example.test\n--------------------');
-  expect(property.cadastralNotes).toContain('--------------------\nNome e cognome: Bianchi Laura\nCodice fiscale: BNCLRA86C03A893V\nQuota: 15%\nDiritto: Nuda proprietà');
+  expect(property.cadastralNotes).toContain('Verdi Luca · VRDLCU82B02A893X · Proprietà 30% · 02/02/1982 Bitonto (BA)');
+  expect(property.cadastralNotes).toContain('3331234567 · 0801112222 · luca@example.test · altro@example.test · terzo@example.test');
+  expect(property.cadastralNotes).toContain('\nBianchi Laura · BNCLRA86C03A893V · Nuda proprietà 15%');
+  expect(property.cadastralNotes!.length).toBeLessThanOrEqual(500);
   expect(Object.values(state.virtualPeople)).toHaveLength(1);
   expect(Object.values(state.virtualActivities??{})).toHaveLength(1);
  });

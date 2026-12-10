@@ -1,15 +1,17 @@
 import { ImportV2Error } from "./errors.js";
-import { canonicalEmail, canonicalPhone, canonicalTaxCode, splitSourcePersonName } from "./identity.js";
-import type { SourceOwner } from "./model.js";
+import { canonicalEmail, canonicalPhone, canonicalTaxCode } from "./identity.js";
+import type { CadastralOwnerNoteBlock, CadastralOwnerNoteRows, SourceOwner } from "./model.js";
 import { parseShare } from "../core/normalize.js";
 
 const start = "[Comproprietari SISTER]";
 const end = "[Fine comproprietari SISTER]";
+const limit = 500;
 const percentage = new Intl.NumberFormat("it-IT", { maximumFractionDigits: 6, useGrouping: false });
 const oneLine = (text: string | null | undefined) => (text ?? "").replace(/\s+/g, " ").trim();
-const showShare = (share: number | null) => share == null || !Number.isFinite(share) ? "Non rilevata" : percentage.format(share) + "%";
+const unique = (values: string[]) => [...new Set(values.filter(Boolean))];
+const showShare = (share: number | null) => share == null || !Number.isFinite(share) ? "" : percentage.format(share) + "%";
 
-export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: string): string | null {
+export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: string): CadastralOwnerNoteRows | null {
   const groups = new Map<string, SourceOwner[]>();
   for (const owner of owners) {
     const taxCode = canonicalTaxCode(owner.taxCode);
@@ -20,53 +22,74 @@ export function cadastralOwnerBlock(owners: SourceOwner[], primaryTaxCode: strin
     groups.set(key, group);
   }
   if (!groups.size) return null;
-  const paragraphs = [...groups.values()].map(group => {
-    const owner = group[0]!;
-    const names = [...new Set(group.map(row => oneLine(row.fullName)).filter(Boolean))];
-    const taxCode = canonicalTaxCode(owner.taxCode);
-    const rights = [...new Set(group.flatMap(row => {
-      if (row.ownershipParts?.length) return row.ownershipParts.map(part => {
-        const share = parseShare(part.shareOriginal);
-        const detail = share.percentage === null ? oneLine(share.original) || "Non rilevata"
-          : `${showShare(share.percentage)} (${share.original})`;
-        return `${oneLine(part.rightType) || "Non rilevato"} · ${detail}`;
-      });
-      return [`${oneLine(row.rightType) || "Non rilevato"} · ${showShare(row.sharePercentage)}`];
-    }))];
-    const lines = [`Nome e cognome: ${names.join(" · ") || "Non rilevato"}`, `Codice fiscale: ${taxCode || "Non rilevato"}`];
-    if (group.length === 1) lines.push(`Quota: ${showShare(owner.sharePercentage)}`);
-    if (group.length === 1 && !owner.ownershipParts?.length) lines.push("Diritto: " + (oneLine(owner.rightType) || "Non rilevato"));
-    else lines.push("Diritti e quote:", ...rights);
-    if (names.length === 1) {
-      try {
-        const { firstName, lastName } = splitSourcePersonName(names[0]!, taxCode);
-        lines.push(`Nome: ${firstName} · Cognome: ${lastName}`);
-      } catch (error) {
-        // The acquired full name remains available when the fiscal code does not prove a split.
-        if (!(error instanceof ImportV2Error) || error.kind !== "invalid_source") throw error;
+  return { rows: [...groups.values()].map(group => {
+    const names = unique(group.map(row => oneLine(row.fullName)));
+    const taxCode = canonicalTaxCode(group[0]!.taxCode);
+    const rights = unique(group.flatMap(row => {
+      if (!row.ownershipParts?.length) {
+        return [[oneLine(row.rightType), showShare(row.sharePercentage)].filter(Boolean).join(" ")];
       }
-    }
-    const optionalFields: Array<[string, string[]]> = [
-      ["Data di nascita", group.map(row => oneLine(row.birthDate).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1"))],
-      ["Luogo di nascita", group.map(row => oneLine(row.birthPlace))],
-      ["Provincia di nascita", group.map(row => oneLine(row.birthProvince).toUpperCase())],
-      ["Telefoni", group.flatMap(row => (row.contacts?.phones ?? []).map(canonicalPhone))],
-      ["Email", group.flatMap(row => (row.contacts?.emails ?? []).map(canonicalEmail))],
-    ];
-    for (const [label, values] of optionalFields) {
-      const distinct = [...new Set(values.filter(Boolean))];
-      if (distinct.length) lines.push(`${label}: ${distinct.join(" · ")}`);
-    }
-    return lines.join("\n");
-  });
-  return [start, paragraphs.join("\n--------------------\n"), end].join("\n");
+      return row.ownershipParts.map(part => {
+        const share = parseShare(part.shareOriginal);
+        return [oneLine(part.rightType), showShare(share.percentage) || oneLine(share.original)].filter(Boolean).join(" ");
+      });
+    }));
+    const birthDates = unique(group.map(row => oneLine(row.birthDate).replace(/^(\d{4})-(\d{2})-(\d{2})$/, "$3/$2/$1")));
+    const birthPlaces = unique(group.map(row => {
+      const province = oneLine(row.birthProvince).toUpperCase();
+      return [oneLine(row.birthPlace), province && "(" + province + ")"].filter(Boolean).join(" ");
+    }));
+    return {
+      main: [names.join(" / "), taxCode, rights.join(" / ")].filter(Boolean).join(" · ") || "?",
+      extra: [
+        [birthDates.join("/"), birthPlaces.join("/")].filter(Boolean).join(" "),
+        ...unique(group.flatMap(row => (row.contacts?.phones ?? []).map(canonicalPhone))),
+        ...unique(group.flatMap(row => (row.contacts?.emails ?? []).map(canonicalEmail))),
+      ].filter(Boolean),
+    };
+  }) };
 }
 
-export function mergeCadastralOwnerNotes(current: string, block: string): string {
+export function planCadastralOwnerNotes(current: string, block: CadastralOwnerNoteBlock): { value: string; omitted: number } {
   const first = current.indexOf(start), last = current.indexOf(end);
-  if (first === -1 && last === -1) return current.trim() ? current + "\n\n" + block : block;
-  if (first < 0 || last < first || current.indexOf(start, first + start.length) !== -1 || current.indexOf(end, last + end.length) !== -1) {
+  const hasBlock = first !== -1 || last !== -1;
+  if (hasBlock && (first < 0 || last < first || current.indexOf(start, first + start.length) !== -1 || current.indexOf(end, last + end.length) !== -1)) {
     throw new ImportV2Error("Note catasto: delimitazione del riepilogo SISTER da verificare", "verification_failed");
   }
-  return current.slice(0, first) + block + current.slice(last + end.length);
+  const prefix = hasBlock ? current.slice(0, first) : current ? current + "\n\n" : "";
+  const suffix = hasBlock ? current.slice(last + end.length) : "";
+  const decorate = (body: string) => prefix + [start, body, end].join("\n") + suffix;
+
+  // Older checkpoints contain the previous format. Keep each paragraph whole.
+  if (typeof block === "string" && (prefix + block + suffix).length <= limit) {
+    return { value: prefix + block + suffix, omitted: 0 };
+  }
+  const rows = typeof block === "string"
+    ? block.slice(start.length, -end.length).trim().split(/\n-{3,}\n/).map(main => ({ main, extra: [] }))
+    : block.rows;
+  const lines = rows.map(row => ({ text: row.main, extra: row.extra }));
+  const included: typeof lines = [];
+  const render = (lines: typeof included) => {
+    const omitted = rows.length - lines.length;
+    return decorate([...lines.map(line => line.text), ...(omitted ? ["+" + omitted + " in SISTER"] : [])].join("\n"));
+  };
+  if (render(lines).length <= limit) {
+    included.push(...lines);
+  } else {
+    for (const line of lines) {
+      if (render([...included, line]).length <= limit) included.push(line);
+    }
+  }
+  if (render(included).length > limit) return { value: current, omitted: rows.length };
+  for (const line of included) {
+    for (const extra of line.extra) {
+      const candidate = line.text + " · " + extra;
+      if (render(included).length + candidate.length - line.text.length <= limit) line.text = candidate;
+    }
+  }
+  return { value: render(included), omitted: rows.length - included.length };
+}
+
+export function mergeCadastralOwnerNotes(current: string, block: CadastralOwnerNoteBlock): string {
+  return planCadastralOwnerNotes(current.replace(/\r\n/g, "\n"), block).value;
 }

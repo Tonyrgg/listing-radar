@@ -649,7 +649,12 @@ export class TerritoryApplication {
               await this.store.change(s => {
                 const u = s.units[key]!;
                 const noteVerified = s.checkpoints[source.sourcePropertyId]?.cadastralOwnerNotes;
-                u.assessment = { ...assessment, kind: outcome.state === "completed" ? "synced" : "review", reason: outcome.failure?.message ?? (noteVerified ? "Quota del principale e comproprietari in Note catasto riletti e verificati." : "Indirizzo, catasto e intestatari riletti e verificati."), candidateId: outcome.crmPropertyId };
+                const omittedOwners = noteVerified?.omitted ?? 0;
+                const reason = omittedOwners > 0
+                  ? `Quota del principale verificata. Comproprietari rimasti nel Worker per limite di spazio: ${omittedOwners}.`
+                  : noteVerified ? "Quota del principale e comproprietari in Note catasto riletti e verificati."
+                    : "Indirizzo, catasto e intestatari riletti e verificati.";
+                u.assessment = { ...assessment, kind: outcome.state === "completed" ? "synced" : "review", reason: outcome.failure?.message ?? reason, candidateId: outcome.crmPropertyId };
                 if (outcome.state === "completed") {
                   u.crmId = outcome.crmPropertyId; u.importedAt = s.runs.find(r => r.id === run.id)?.imports?.[key]?.at ?? now();
                   if (outcome.crmPropertyId) (s.runs.find(r => r.id === run.id)!.imports ??= {})[key] ??= { at: u.importedAt, crmId: outcome.crmPropertyId };

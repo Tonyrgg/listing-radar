@@ -13,7 +13,7 @@ import type {
   SourceProperty,
   SyncedPerson,
 } from "./public-types.js";
-import type {ActivityEvidence,CrmActivityHistory} from './model.js';
+import type {ActivityEvidence,CadastralOwnerNoteBlock,CrmActivityHistory} from './model.js';
 
 export type OwnershipSyncOptions = {
   /** Explicit V2 policy: replace a principal who is absent from verified SISTER owners. */
@@ -26,7 +26,7 @@ export type OwnershipSyncOptions = {
    * principale: escludere i comproprietari non deve cancellarli.
    */
   keepUnlistedManagedOwners?: boolean;
-  cadastralOwnerNotes?: string;
+  cadastralOwnerNotes?: CadastralOwnerNoteBlock;
 };
 
 export type MergeRequest = {

@@ -140,8 +140,11 @@ export type ActivityEvidence={
   coverage?:{kind:'property_month'|'client_day';propertyId:string;clientId:string|null;activityDay:string;status:'Da eseguire'|'Eseguito';targetPropertyId:string;targetClientId:string;checkedAt:string};
 };
 
+export type CadastralOwnerNoteRows = { rows: Array<{ main: string; extra: string[] }> };
+export type CadastralOwnerNoteBlock = string | CadastralOwnerNoteRows;
+
 export type ImportV2Checkpoint = {
-  cadastralOwnerNotes?: { primaryTaxCode: string; block: string };
+  cadastralOwnerNotes?: { primaryTaxCode: string; block: string; compactBlock?: CadastralOwnerNoteRows; omitted?: number };
   /** Durable activity boundary: historical Tasks are not proof of this import. */
   activityWrite?: { operationId: string; preparedAt: string; submittedAt: string | null; baselineIds: string[]; legacyUncertain?: boolean;
     clientId?:string;clientTaxCode?:string;activityDay?:string;savedActivityId?:string;saveAcknowledgedAt?:string;sharedClaim?:boolean };

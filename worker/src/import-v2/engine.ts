@@ -32,7 +32,7 @@ import type {
 } from "./model.js";
 import type { ImportV2Store, OwnershipWrite, TecnocloudV2Port } from "./ports.js";
 import { isManagedCrmOwnership } from "./ownership-policy.js";
-import { cadastralOwnerBlock, mergeCadastralOwnerNotes } from "./cadastral-owner-notes.js";
+import { cadastralOwnerBlock, mergeCadastralOwnerNotes, planCadastralOwnerNotes } from "./cadastral-owner-notes.js";
 import {activityCoverage,activityPrimaryOwner,romeDay,validActivityCoverage,verifiedActivityFacts} from './activity-policy.js';
 import {rememberVerifiedActivity,verifiedClientActivities,withClientActivityLock} from './activity-client-lock.js';
 import type {ActivityClaim,ActivityWriteGuard} from './activity-write-guard.js';
@@ -222,6 +222,13 @@ export class ImportV2Engine {
   private ownersInScope(owners: SourceOwner[]): SourceOwner[] {
     return this.includeCoOwners() ? owners : [this.primaryOwner(owners)];
   }
+  private ownerNotesFor(primaryTaxCode: string): ImportV2Checkpoint["cadastralOwnerNotes"] {
+    const compactBlock = cadastralOwnerBlock(this.cadastralNoteOwners, primaryTaxCode);
+    if (!compactBlock) return undefined;
+    // Keep a text fallback for older Workers that read the shared checkpoint.
+    return { primaryTaxCode, compactBlock, block: mergeCadastralOwnerNotes("", compactBlock) };
+  }
+
   private checkpointOwners(checkpoint: ImportV2Checkpoint): SourceOwner[] {
     const owners = checkpoint.plan!.source.owners;
     if (!checkpoint.cadastralOwnerNotes) return this.ownersInScope(owners);
@@ -457,8 +464,7 @@ export class ImportV2Engine {
           const owners = plan.source.owners;
           const defaultOwner = propertyResolution?.propertyId ? await this.crm.readDefaultOwner?.(propertyResolution.propertyId) : null;
           const primary = owners.find(owner => owner.taxCode === canonicalTaxCode(defaultOwner?.taxCode ?? "")) ?? this.primaryOwner(owners);
-          const block = cadastralOwnerBlock(this.cadastralNoteOwners, primary.taxCode);
-          if (block) cadastralOwnerNotes = { primaryTaxCode: primary.taxCode, block };
+          cadastralOwnerNotes = this.ownerNotesFor(primary.taxCode);
         }
         return {
           ...checkpoint,
@@ -511,6 +517,10 @@ export class ImportV2Engine {
       }
       case "property_synced": {
         const propertyId = this.requirePropertyId(checkpoint);
+        const previousNotes = checkpoint.cadastralOwnerNotes;
+        if (previousNotes && !previousNotes.compactBlock && this.cadastralNoteOwners.length > 1) {
+          checkpoint.cadastralOwnerNotes = this.ownerNotesFor(previousNotes.primaryTaxCode) ?? previousNotes;
+        }
         if (!checkpoint.cadastralOwnerNotes && this.cadastralNoteOwners.length > 1
           && !checkpoint.activityWrite?.submittedAt && !checkpoint.activityEvidence) {
           // A legacy attempt may already have written the principal but still
@@ -518,9 +528,9 @@ export class ImportV2Engine {
           const current = await this.crm.readDefaultOwner?.(propertyId);
           const taxCode = canonicalTaxCode(current?.taxCode ?? "");
           const synced = checkpoint.syncedPeople.find(person => person.taxCode === taxCode && sameCrmRecordId(person.crmPersonId, current?.personId));
-          const block = synced ? cadastralOwnerBlock(this.cadastralNoteOwners, taxCode) : null;
-          if (block) {
-            checkpoint.cadastralOwnerNotes = { primaryTaxCode: taxCode, block };
+          const ownerNotes = synced ? this.ownerNotesFor(taxCode) : undefined;
+          if (ownerNotes) {
+            checkpoint.cadastralOwnerNotes = ownerNotes;
             checkpoint.updatedAt = this.now().toISOString();
             await this.saveCheckpoint(checkpoint);
           }
@@ -540,7 +550,7 @@ export class ImportV2Engine {
         let ownerships;
         try { ownerships = await this.crm.replaceManagedOwnerships(propertyId, this.desiredOwnerships(owners, checkpoint.syncedPeople), {
           keepUnlistedManagedOwners: Boolean(checkpoint.cadastralOwnerNotes) || !this.includeCoOwners(),
-          ...(checkpoint.cadastralOwnerNotes ? { cadastralOwnerNotes: checkpoint.cadastralOwnerNotes.block } : {}),
+          ...(checkpoint.cadastralOwnerNotes ? { cadastralOwnerNotes: checkpoint.cadastralOwnerNotes.compactBlock ?? checkpoint.cadastralOwnerNotes.block } : {}),
           ...(this.replaceUnlistedPrimary ? { replaceUnlistedPrimary: true, sourceOwnerTaxCodes: plan.source.owners.map(owner => owner.taxCode) } : {}),
         }); } catch(error) {
           const failure=failureFromError(error,'property_synced',this.now());
@@ -572,11 +582,18 @@ export class ImportV2Engine {
           throw new ImportV2Error("Indirizzo rilevato nel CRM diverso da SISTER dopo la lettura della scheda", "verification_failed", { retryable: true });
         }
         assertOwnerships(property, this.desiredOwnerships(this.checkpointOwners(checkpoint), checkpoint.syncedPeople), Boolean(checkpoint.cadastralOwnerNotes) || !this.includeCoOwners());
-        if (checkpoint.cadastralOwnerNotes && (property.cadastralNotes === undefined
-          || mergeCadastralOwnerNotes(property.cadastralNotes, checkpoint.cadastralOwnerNotes.block) !== property.cadastralNotes)) {
-          throw new ImportV2Error("Riepilogo dei comproprietari non confermato in Note catasto", "verification_failed", { retryable: true });
+        const ownerNotes = checkpoint.cadastralOwnerNotes;
+        let cadastralOwnerNotes = ownerNotes;
+        if (ownerNotes) {
+          const current = property.cadastralNotes?.replace(/\r\n/g, "\n") ?? "";
+          const expected = planCadastralOwnerNotes(current, ownerNotes.compactBlock ?? ownerNotes.block);
+          if (property.cadastralNotes === undefined || expected.value !== current) {
+            throw new ImportV2Error("Riepilogo dei comproprietari non confermato in Note catasto", "verification_failed", { retryable: true });
+          }
+          cadastralOwnerNotes = { ...ownerNotes, omitted: expected.omitted };
         }
         return { ...checkpoint,
+          ...(cadastralOwnerNotes ? { cadastralOwnerNotes } : {}),
           ...(plan.source.activity.enabled&&!checkpoint.activityWrite?{activityWrite:{operationId:checkpoint.itemId,preparedAt:this.now().toISOString(),submittedAt:null,baselineIds:[]}}:{}),
           stage: NEXT_STAGE.ownerships_synced };
       }

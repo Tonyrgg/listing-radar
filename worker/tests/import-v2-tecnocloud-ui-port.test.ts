@@ -1243,8 +1243,10 @@ describe("Tecnocloud UI V2", () => {
       const page = await browser.newPage();
       const field = (label: string, value: string, id = "") => `<div><div><label>${label}</label></div><div class="slds-form-element__static"><span class="slds-grow" id="${id}">${value}</span></div></div>`;
       let relatedVisits = 0;
-      const block = "[Comproprietari SISTER]\nNome e cognome: Verdi Luca\nCodice fiscale: VRDLCU82B02A893X\nQuota: 30%\nDiritto: Proprietà\n[Fine comproprietari SISTER]";
-      const noteInput = '<label for="note">Note Catasto</label><textarea id="note">Annotazione preesistente</textarea>';
+      const manualNote = "Annotazione preesistente ".repeat(15).trimEnd();
+      const owner = "Verdi Luca · VRDLCU82B02A893X · Proprietà 30%";
+      const block = { rows: [{ main: owner, extra: ["long-email".repeat(12) + "@example.test"] }] };
+      const noteInput = `<label for="note">Note Catasto</label><textarea id="note" maxlength="500">${manualNote}</textarea>`;
       await page.route("https://tecnocasa-group.my.site.com/**", route => {
         const path = new URL(route.request().url()).pathname;
         if (path.includes("/s/account/owner-linked")) relatedVisits++;
@@ -1257,7 +1259,7 @@ describe("Tecnocloud UI V2", () => {
             <button class="inline-edit-trigger" onclick="editor.hidden=false">Modifica</button>
           </div>
           ${field("Quota Proprietario", "", "quotaOutput")}
-          <div>${field("Note Catasto", "Annotazione preesistente", "noteOutput")}
+          <div>${field("Note Catasto", manualNote, "noteOutput")}
             ${sharedEditor ? "" : '<button class="inline-edit-trigger" onclick="noteEditor.hidden=false">Modifica note</button>'}
           </div>
           ${field("Catasto Foglio", "38")}${field("Catasto Particella", "215")}${field("Catasto Subalterno", "17")}
@@ -1280,7 +1282,7 @@ describe("Tecnocloud UI V2", () => {
       await port.replaceManagedOwnerships("property-1", desired, options);
       const confirmed = await port.readPropertyWithDefaultOwner("property-1");
       expect(confirmed.owners[0]?.sharePercentage).toBe(70);
-      expect(confirmed.cadastralNotes).toBe("Annotazione preesistente\n\n" + block);
+      expect(confirmed.cadastralNotes).toBe(`${manualNote}\n\n[Comproprietari SISTER]\n${owner}\n[Fine comproprietari SISTER]`);
       expect(await page.locator("body").getAttribute("data-saves")).toBe(sharedEditor ? "1" : "2");
       expect(relatedVisits).toBe(0);
     } finally { await browser.close(); }
