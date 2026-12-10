@@ -5,6 +5,7 @@ import { connection } from "next/server";
 
 import { LifecycleSectionNav } from "@/components/lifecycle-section-nav";
 import { PageHeader } from "@/components/page-header";
+import { SourceStatusDialog } from "@/components/source-status-dialog";
 import { Card, Chip, EmptyState, Label, Meta, Stripe, buttonClass } from "@/components/ui/primitives";
 import { Fonte } from "@/components/ui/atoms";
 import { formatDateTime, formatNumber } from "@/lib/formatting";
@@ -67,6 +68,7 @@ export default async function FontiPage() {
           description="Di chi ci si può fidare stamattina."
           backHref="/intelligence"
           backLabel="Torna all’archivio"
+          actions={<SourceStatusDialog/>}
         />
         <Card>
           <EmptyState
@@ -112,9 +114,9 @@ export default async function FontiPage() {
         title="Fonti"
         description="Ultima sincronizzazione, copertura e problemi delle fonti. Le letture fallite non autorizzano scomparse."
         actions={
-          <Chip tone={lette === agenzie.length ? "ok" : "warn"} dot>
+          <><SourceStatusDialog/><Chip tone={lette === agenzie.length ? "ok" : "warn"} dot>
             {lette} su {agenzie.length} lette per intero
-          </Chip>
+          </Chip></>
         }
         nav={<LifecycleSectionNav />}
       />

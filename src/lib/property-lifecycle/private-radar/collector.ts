@@ -161,11 +161,15 @@ async function excludePublication(db: SupabaseClient, source: PrivatePortal, url
 
 async function collect(db: SupabaseClient, assertOwnership: () => void): Promise<void> {
   const bridge=new PrivateRadarBridge(db);
+  const previous = await db.from("private_radar_source_health").select("source,checked_at,state,diagnostics");
+  check(previous.error);
+  const bySource = new Map((previous.data ?? []).map(row => [row.source, row]));
   for (const source of Object.keys(PRIVATE_PORTALS) as PrivatePortal[]) {
     assertOwnership();
     let pages = 0, discovered = 0, failures = 0, next: string | null = PRIVATE_PORTALS[source].url;
     const visited = new Set<string>();
     const diagnostics: string[] = [];
+    let newPublications = 0, updatedPublications = 0;
     try {
       while (next && pages < 20 && !visited.has(next)) {
         assertOwnership(); visited.add(next);
@@ -195,6 +199,8 @@ async function collect(db: SupabaseClient, assertOwnership: () => void): Promise
         if (observation) {
           const result=await bridge.sync([observation]);
           if(result.inScopeListings!==1)throw new Error("Osservazione fuori dal perimetro verificato");
+          newPublications += result.createdPublications;
+          updatedPublications += result.updatedPublications;
         } else if(captured.sellerType === "agency") await excludePublication(db,source,row.canonical_url,now,"agency");
         else if(isRentalOnlyOffer(captured))await excludePublication(db,source,row.canonical_url,now,"rental");
         const saved = await db.from("private_radar_inbox").update({ last_checked_at: now, next_check_at: new Date(Date.now() + (observation ? 6 : 24) * 3600_000).toISOString(), status: observation ? "ACCEPTED" : "EXCLUDED", last_error: null }).eq("id", row.id);
@@ -207,7 +213,14 @@ async function collect(db: SupabaseClient, assertOwnership: () => void): Promise
       }
     }
     assertOwnership();
-    const health = await db.from("private_radar_source_health").upsert({ source, checked_at: new Date().toISOString(), state: failures ? "DEGRADED" : "OBSERVED", pages_visited: pages, discovered_count: discovered, failed_count: failures, diagnostics, absence_authoritative: false }, { onConflict: "source" });
+    const checkedAt = new Date().toISOString(), last = bySource.get(source);
+    const successAt = !failures ? checkedAt : last?.state === "OBSERVED" ? last.checked_at : last?.diagnostics?.successAt ?? null;
+    const health = await db.from("private_radar_source_health").upsert({
+      source, checked_at: checkedAt, state: failures ? "DEGRADED" : "OBSERVED", pages_visited: pages,
+      discovered_count: discovered, failed_count: failures,
+      diagnostics: { reasons: diagnostics, successAt, newPublications, updatedPublications },
+      absence_authoritative: false,
+    }, { onConflict: "source" });
     check(health.error);
   }
   assertOwnership();

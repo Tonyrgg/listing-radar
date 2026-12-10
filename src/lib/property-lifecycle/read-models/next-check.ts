@@ -1,7 +1,10 @@
+import { parseCivics } from "../buildings/territorial-graph";
+
 type Facts = {
   classification?: string | null; saleStatus?: string | null; priceConflict?: boolean;
   precision?: string | null; civic?: string | null; hasAgency: boolean;
   agencyStart?: string | null; verifiedPosition?: boolean; privateSellerUnknown?: boolean;
+  preferSister?: boolean; street?: string | null; approximateCivic?: boolean;
 };
 
 export function nextPropertyCheck(f: Facts) {
@@ -15,8 +18,16 @@ export function nextPropertyCheck(f: Facts) {
     return { label: "Confronta le pubblicazioni", detail: "Controlla chi pubblica oggi l’immobile e quale annuncio lo precedeva.", target: "pubblicazioni" };
   if (f.priceConflict) return { label: "Confronta i prezzi", detail: "Le fonti riportano importi diversi. Controlla il prezzo e la data di ciascuna pubblicazione.", target: "pubblicazioni" };
   if (f.privateSellerUnknown) return { label: "Identifica il venditore", detail: "Apri la pubblicazione e verifica come si presenta l’inserzionista.", target: "pubblicazioni" };
-  if (!f.civic?.trim() || (!f.verifiedPosition && !["EXACT_ADDRESS","EXACT_COORDINATES"].includes(f.precision ?? "")))
-    return { label: f.civic ? "Verifica la posizione" : "Individua il civico", detail: "Confronta indirizzo, descrizione e mappa della fonte. Un pin da solo non conferma il portone.", target: "pubblicazioni" };
+  const civic = f.civic?.trim();
+  const parsed = civic && f.preferSister ? parseCivics(civic.replace(/^\s*(?:numero|nro|civico|n)\.?\s*/i, "")) : null;
+  const singleCivic = parsed?.state === "EXPLICIT" && parsed.values.length === 1;
+  const positionUncertain = !f.verifiedPosition && (f.approximateCivic
+    || (f.preferSister ? f.precision !== "EXACT_ADDRESS" : !["EXACT_ADDRESS","EXACT_COORDINATES"].includes(f.precision ?? "")));
+  if (!civic || positionUncertain || (f.preferSister && (!f.street?.trim() || !singleCivic)))
+    return { label: civic ? "Verifica il civico e la posizione" : "Individua il civico", detail: "Confronta indirizzo, descrizione e mappa della fonte. Un pin da solo non conferma il portone.", target: "pubblicazioni" };
+  if (f.preferSister && singleCivic) return {
+    label: "Confronta con SISTER", detail: "Cerca via e civico nel Worker e confronta piano e vani con le unità acquisite.", target: "confronto-sister",
+  };
   if (f.hasAgency && !f.agencyStart) return { label: "Verifica la data in agenzia", detail: "Cerca la prima pubblicazione datata della stessa agenzia. Per datare l’incarico serve una conferma specifica.", target: "pubblicazioni" };
   return { label: "Consulta lo storico", detail: "Rileggi le variazioni di prezzo, le pubblicazioni e gli esiti in ordine di data.", target: "storico" };
 }

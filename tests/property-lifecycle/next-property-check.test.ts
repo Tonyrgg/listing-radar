@@ -15,4 +15,13 @@ describe("controllo suggerito nel registro e nel dossier",()=>{
    expect(nextPropertyCheck(facts).label).toBe("Verifica la data in agenzia");
    expect(nextPropertyCheck({...facts,hasAgency:false}).target).toBe("storico");
  });
+ it("propone SISTER per un civico singolo con un indirizzo documentato",()=>{
+   const facts={...base,preferSister:true,street:"Via Gorizia",civic:"20/A",precision:"EXACT_ADDRESS"};
+   expect(nextPropertyCheck(facts).target).toBe("confronto-sister");
+   for(const uncertain of [{civic:"20–22"},{precision:"EXACT_COORDINATES"},{approximateCivic:true},{street:null}]){
+     expect(nextPropertyCheck({...facts,...uncertain}).label).toBe("Verifica il civico e la posizione");
+   }
+   expect(nextPropertyCheck({...facts,approximateCivic:true,verifiedPosition:true}).target).toBe("confronto-sister");
+   expect(nextPropertyCheck({...facts,classification:"SOLD_CONFIRMED"}).target).toBe("storico");
+ });
 });

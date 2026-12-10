@@ -229,7 +229,16 @@ export function SchedaMercato({detail,user,now,children,origin,returnTo}:Readonl
  const context=dossierContext(owned?'mercato':origin,owned?'ACTIVE':detail.marketObservation?.classification,property.saleStatus);
  const check=nextPropertyCheck({classification:detail.marketObservation?.classification,saleStatus:property.saleStatus,priceConflict:detail.marketObservation?.priceConflict??false,
    precision:detail.location?.precision,civic:detail.location?.streetNumber,verifiedPosition:detail.location?.manuallyVerified,hasAgency:Boolean(owned||currentObservedAgency),
+   street:detail.location?.streetName,preferSister:context.view==="opportunita",approximateCivic:detail.location?.resolutionMethod==="PUBLISHER_PIN_OSM_REVERSE",
    agencyStart:owned?owned.startedAt:currentObservedAgency?.startedAt,privateSellerUnknown:detail.privatePublications.length>0&&!currentObservedAgency&&!owned&&detail.privatePublications.every(p=>p.sellerType!=="private")});
+ const sisterAddress=[detail.location?.streetName,detail.location?.streetNumber].filter(Boolean).join(" ");
+ const sourcePublication=detail.publications.find(p=>p.id===detail.marketObservation?.publicationId)??detail.publications[0];
+ const privateSource=sourcePublication?null:detail.privatePublications[0];
+ const evidenceSource=sourcePublication?.agencyName??(privateSource?getSourceLabel(privateSource.source):null);
+ const observedAt=sourcePublication?.lastSeenAt??privateSource?.lastSeenAt??property.lastSeenAt;
+ const evidenceDate=check.target==="storico"?saleDate??detail.marketObservation?.classifiedAt??observedAt:
+   detail.marketObservation?.priceConflict?sourcePrice?.latestObservedAt??observedAt:observedAt;
+ const sourceUrl=source&&/^https?:\/\//i.test(source)?source:null;
  const returnHref=dossierReturn(returnTo,context.view);
  const historyUrl=(page:number)=>"?"+new URLSearchParams({origine:context.view,ritorno:returnHref,storia:String(page)})+"#storico";
  const historyFirst=context.view==="usciti"||context.view==="venduti";
@@ -239,7 +248,20 @@ export function SchedaMercato({detail,user,now,children,origin,returnTo}:Readonl
   <header className="lr-case-header"><div><Link href={returnHref} className="lr-case-back"><ArrowLeft size={14} aria-hidden="true"/> Torna a {context.label}</Link><span className="lr-case-context-label">{context.label} · {context.view==="opportunita"?"Analisi":context.view==="venduti"?"Esito":context.view==="usciti"?"Storico":"Scheda immobile"}</span><h1>{indirizzo}</h1><p>{dove||"Posizione da verificare"}</p></div><Stato forma={formaFromPropertyState(property.propertyState)}>{propertyStateLabel(property.propertyState)}</Stato></header>
   <div className="lr-case-grid">
    <div className="lr-case-main" aria-label="Dossier dell’immobile">
-    <section id="prossimo-controllo" className="lr-next-check"><div><span>Prossimo controllo</span><h2>{check.label}</h2><p>{check.detail}</p></div><nav aria-label="Azioni sul ciclo di vita"><a href={"#"+check.target}>{check.target==="storico"?"Vedi storico e prove":"Esamina le fonti"} ↓</a>{user?<a href="#correggi">Registra una conferma</a>:null}</nav></section>
+    <section id="prossimo-controllo" className="lr-next-check"><div><span>{context.view==="opportunita"?"Prossima azione":"Prossimo controllo"}</span><h2>{check.label}</h2><p>{check.detail}</p>
+      {context.view==="opportunita"?<div className="lr-action-evidence">
+        {sourceUrl?<a href={sourceUrl} target="_blank" rel="noreferrer">{evidenceSource??"Annuncio di riferimento"}</a>:<span>{evidenceSource??"Fonte da verificare"}</span>}
+        {evidenceDate?<span>{check.target==="storico"&&evidenceDate!==observedAt?"Esito del ":"Rilevato il "}{formatDate(evidenceDate)}</span>:null}
+        {detail.location?.resolutionMethod==="PUBLISHER_PIN_OSM_REVERSE"&&!detail.location.manuallyVerified?<span>Civico stimato dal pin con OpenStreetMap</span>:null}
+        {detail.location?.manuallyVerified?<span>Posizione confermata manualmente</span>:null}
+      </div>:null}
+    </div><nav aria-label="Azioni sul ciclo di vita"><a href={"#"+check.target}>{check.target==="storico"?"Vedi storico e prove":check.target==="confronto-sister"?"Prepara il confronto":"Esamina le fonti"} ↓</a>{user?<a href="#correggi">Registra una conferma</a>:null}</nav></section>
+    {check.target==="confronto-sister"?<section id="confronto-sister" className="lr-case-section lr-sister-check">
+      <h2>Confronto nel Worker</h2><p><strong>{sisterAddress}</strong>{dove&&detail.location?.locality?` · ${detail.location.locality}`:""}</p>
+      <p>Apri il Worker, vai in Query immobili e cerca queste informazioni tra le unità SISTER.</p>
+      <p>{property.rooms!=null?`${formatNumber(property.rooms)} locali da confrontare. `:""}Controlla piano e subalterno prima di scegliere un’unità.</p>
+      <CopySourceLink url={sisterAddress} label="Copia via e civico" done="Indirizzo copiato" errorMessage="Copia non disponibile. Seleziona l’indirizzo qui sopra."/>
+    </section>:null}
     <section id="panoramica" className="lr-case-overview">
      <div className="lr-case-identity"><div><h2>{context.title}</h2><p>{context.description}</p></div><div className="lr-case-price"><strong>{formatCurrency(currentAsking)}</strong><span className="lr-case-price-label">{context.view==="venduti"||context.view==="usciti"?"Ultimo prezzo richiesto":"Prezzo richiesto"}</span><span>{euroAlMq!=null?formatNumber(euroAlMq)+" €/m²":"Prezzo richiesto"}</span></div></div>
      <div className="lr-case-tags">{[property.propertyType?humanize(property.propertyType):null,property.surfaceSqm!=null?formatNumber(property.surfaceSqm)+" m²":null,property.rooms!=null?formatNumber(property.rooms)+" locali":null].filter(Boolean).map(t=><span key={t}>{t}</span>)}</div>

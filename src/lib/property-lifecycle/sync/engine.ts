@@ -73,6 +73,7 @@ export async function runAgencySync(input: {
   let deferredIdentityCount=0;
   let persistedCount = 0;
   let newPublications = 0;
+  let updatedPublications = 0;
 
   try {
     const inventory = await input.adapter.fetchInventory();
@@ -161,7 +162,7 @@ export async function runAgencySync(input: {
         if (persisted.createdPublication) {
           newPublications += 1;
           counts.transitionedCount += 1;
-        }
+        } else if ("changed" in persisted && persisted.changed === true) updatedPublications += 1;
       } catch (error) {
         counts.errorCount += 1;
         detailErrors.push({
@@ -223,6 +224,8 @@ export async function runAgencySync(input: {
         durationMs: Date.now() - startedAt,
         processedCount: counts.normalizedCount,
         persistedCount,
+        newPublications,
+        updatedPublications,
         successPercentage: counts.discoveredCount > 0
           ? Math.round(100 * persistedCount / counts.discoveredCount) : 0,
         timeoutCount: detailErrors.filter((issue) => /timeout|timed out|abort/i.test(issue.message)).length,
